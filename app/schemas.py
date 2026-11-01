@@ -1,0 +1,88 @@
+"""Anfragekörper der HTTP-Schnittstelle."""
+from __future__ import annotations
+
+from pydantic import BaseModel
+
+
+class IdBody(BaseModel):
+    id: str
+
+
+class IdsBody(BaseModel):
+    ids: list[str]
+
+
+class FavBody(BaseModel):
+    id: str
+    on: bool
+
+
+class RenameBody(BaseModel):
+    id: str
+    name: str
+
+
+class UrlBody(BaseModel):
+    url: str
+
+
+class FilterBody(BaseModel):
+    name: str
+    q: str = ""
+    country: str = ""
+    group: str = ""
+    health: str = ""
+
+
+class PlaybackBody(BaseModel):
+    id: str | None = None
+    mode: str | None = None
+    encoder: str | None = None
+    as_default: bool = False
+
+
+class ModeBody(BaseModel):
+    mode: str
+
+
+class PlexAddressBody(BaseModel):
+    ip: str = ""          # leer = automatisch
+
+
+class NetworkBody(BaseModel):
+    id: str
+    allowed: bool
+
+
+class AutostartBody(BaseModel):
+    enabled: bool
+
+
+class QualityBody(BaseModel):
+    target: str
+    tier: str
+    height: int | str = 0
+
+
+class ViewingBody(BaseModel):
+    client: str
+    id: str | None = None
+
+
+class VolumeBody(BaseModel):
+    level: float
+
+
+class LoggingBody(BaseModel):
+    level: str
+    max_mb: int = 5
+    files: int = 3
+
+
+class BoxBody(BaseModel):
+    host: str = ""
+    name: str = ""
+
+
+class CountriesBody(BaseModel):
+    countries: list[str]

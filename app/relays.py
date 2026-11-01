@@ -1,0 +1,90 @@
+"""Eigene Live-Playlists mit Übergangsbild: je Sender und Profil ein `relay.Relay`, solange jemand ihn abruft."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from pathlib import Path
+
+from app import relay, slate, upscale
+from app.planning import SOURCE_TTL, Planner
+from app.playlist import Channel
+from app.proxy import upstream_headers
+from app.streamtest import pick_variant
+from app.tasks import Background
+
+log = logging.getLogger("reat-tv")
+
+
+class RelayHub:
+    def __init__(self, planner: Planner, transcoder, client, background: Background, slate_bytes: bytes | None = None):
+        self.planner, self.transcoder, self.client, self.background = planner, transcoder, client, background
+        self.relays: dict[str, relay.Relay] = {}
+        self.bad: dict[str, float] = {}                      # Sender, die sich nicht vermitteln lassen: eine Weile durchreichen
+        self._slate = slate_bytes
+
+    async def _slate_data(self) -> bytes | None:
+        if self._slate is None:
+            s = self.planner.settings
+            path = await asyncio.to_thread(slate.ensure, s.ffmpeg, s.data_dir / "slate")
+            self._slate = path.read_bytes() if path else b""
+        return self._slate or None
+
+    async def _watch(self, key: str, rel: relay.Relay) -> None:
+        await rel.run()
+        if rel.failed:
+            log.warning("Slate playlist %s failed", key)
+        if rel.failed and "-ai" in key:
+            self.planner.ai_bad[key[:12]] = time.monotonic()    # Modell-Pipeline ausgefallen: beim nächsten Mal Lanczos
+        if self.relays.get(key) is rel:
+            self.relays.pop(key, None)
+
+    def _local_source(self, key: str) -> relay.LocalSource:
+        tx = self.transcoder
+        return relay.LocalSource(lambda: tx.read_playlist(key), lambda name: (tx.file_path(key, name) or Path("")).read_bytes(),
+                                 alive=lambda: tx.is_alive(key))
+
+    async def _open(self, ch: Channel, key: str, p, spec, pb, profile: str) -> relay.Relay | None:
+        if not p.encodes and time.monotonic() - self.bad.get(ch.id, -1e9) < SOURCE_TTL:
+            return None
+        data = await self._slate_data()
+        if data is None or (p.encodes and not pb["encoder"]):
+            return None
+        if p.encodes:
+            await asyncio.to_thread(self.transcoder.ensure, ch, pb["encoder"], spec, profile)
+            src = self._local_source(key)
+        else:
+            src = relay.HttpSource(self.client, ch.url, upstream_headers(ch), pick_variant)
+        rel = relay.Relay(src, data)
+        if not p.encodes and not await rel.step():
+            self.bad[ch.id] = time.monotonic()                  # verschlüsselt, fMP4 oder kein Live: wie bisher durchreichen
+            return None
+        self.relays[key] = rel
+        self.background.spawn(self._watch(key, rel))
+        return rel
+
+    async def playlist(self, ch: Channel, p, spec, pb) -> str | None:
+        """Playlist mit Übergangsbild für diesen Sender, oder None, wenn er sich so nicht ausliefern lässt."""
+        profile = upscale.profile_of(p, spec)
+        key = f"{ch.id}-{profile}" if profile else ch.id
+        rel = self.relays.get(key)
+        if rel is not None and rel.closed:
+            self.relays.pop(key, None)
+            rel = None
+        if rel is None:
+            rel = await self._open(ch, key, p, spec, pb, profile)
+            if rel is None:
+                return None
+        elif p.encodes and pb["encoder"]:
+            await asyncio.to_thread(self.transcoder.ensure, ch, pb["encoder"], spec, profile)   # hält den Job am Leben, startet ihn bei Ausfall neu
+        return rel.playlist(f"/relay/{key}/")
+
+    def segment(self, key: str, seq: int) -> bytes | None:
+        rel = self.relays.get(key)
+        return rel.segment(seq) if rel else None
+
+    def close_channel(self, cid: str) -> None:
+        for key in [k for k in self.relays if k == cid or k.startswith(cid + "-")]:
+            rel = self.relays.pop(key, None)
+            if rel is not None:
+                rel.close()

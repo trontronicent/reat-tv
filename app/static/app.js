@@ -1,0 +1,1066 @@
+'use strict';
+let ROW = 66;             // Zeilenhöhe der Senderliste: kommt aus --row in style.css (am Handy höher)
+const readRow = () => { const v = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--row')); if (v > 0) ROW = v; };
+const $ = (s) => document.querySelector(s);
+const esc = (t) => String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+let channels = [];
+let byId = new Map();
+let view = [];
+let selected = null;
+let state = null;
+let hls = null;
+let boxOnline = false;
+let boxConfigured = true;   // false: noch keine TV-Box gewählt (Cast-Knöpfe führen dann zu den Einstellungen)
+const castUsable = () => boxOnline || !boxConfigured;
+let localId = null;       // Sender, der gerade im Browser läuft
+let boxChan = null;       // Sender, der gerade auf der TV-Box läuft (aus dem Box-Status)
+let plexMap = new Map();  // Sender -> Anzahl Plex-Streams, die gerade laufen (aus /api/activity)
+let scaleList = [];        // laufende Hochrechnungen: [{ id, kind: 'lanczos' | 'ai', height }]
+let browserMap = new Map(); // Sender -> Anzahl Browser-Fenster (alle Geräte), die ihn gerade abspielen
+let boxPending = null;    // gerade gecastet, die Box meldet noch nicht PLAYING: { id, until }
+let playingKey = '';
+let tab = 'all';          // 'all' | 'fav' | 'guide'
+let sortMode = 'custom';  // Sortierung der Favoriten: custom | name | country | group
+let dragId = null;
+let restored = false;     // gemerkten Sender nur beim ersten Laden wiederherstellen
+let autoMuted = false;    // Browser hat Autoplay mit Ton blockiert -> stumm gestartet
+let epgNow = {};          // Programmdaten: Sender-ID -> { now, next }
+let regionNames = null;
+const initRegionNames = () => {
+  try { regionNames = new Intl.DisplayNames([LANG], { type: 'region' }); } catch (_) { regionNames = null; /* ältere Browser */ }
+};
+initRegionNames();
+try { // nur Komfort pro Gerät, die Favoriten selbst liegen auf dem Server
+  tab = ['fav', 'guide'].includes(localStorage.getItem('tab')) ? localStorage.getItem('tab') : 'all';
+  sortMode = localStorage.getItem('sortMode') || 'custom';
+} catch (_) { /* Speicher gesperrt */ }
+const remember = (k, v) => { try { localStorage.setItem(k, v); } catch (_) { /* egal */ } };
+
+function countryName(code) {
+  try { return regionNames ? regionNames.of(code.toUpperCase()) : code.toUpperCase(); } catch (_) { return code.toUpperCase(); }
+}
+
+async function api(path, body, method) {
+  const opts = (body === undefined && !method) ? undefined : {
+    method: method || 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  };
+  const r = await fetch(path, opts);
+  if (!r.ok) {
+    let d = r.statusText;
+    try { d = (await r.json()).detail || d; } catch (_) { /* kein JSON */ }
+    throw new Error(serverMsg(d));
+  }
+  return r.json();
+}
+
+/* ---------- Dialoge im Look der App (statt prompt/confirm des Browsers) ---------- */
+// askText: Eingabe -> Text oder null (abgebrochen). askConfirm: Frage -> true/false.
+function dialog({ title, message, input, value, ok, cancel }) {
+  const d = $('#dlg');
+  if (d.open) return Promise.resolve(input ? null : false);
+  const field = $('#dlgInput');
+  $('#dlgTitle').textContent = title;
+  $('#dlgMsg').textContent = message || '';
+  $('#dlgMsg').hidden = !message;
+  field.hidden = !input;
+  field.value = input ? value || '' : '';
+  $('#dlgOk').textContent = ok || 'OK';
+  $('#dlgCancel').textContent = cancel || t('dlg.cancel');
+  return new Promise((resolve) => {
+    let result = input ? null : false;
+    const finish = () => {
+      d.removeEventListener('close', finish);
+      d.removeEventListener('click', backdrop);
+      $('#dlgForm').removeEventListener('submit', submit);
+      $('#dlgCancel').removeEventListener('click', abort);
+      resolve(result);
+    };
+    const submit = () => { result = input ? field.value : true; };       // method="dialog" schließt selbst
+    const abort = () => d.close();
+    const backdrop = (e) => { if (e.target === d) d.close(); };           // Klick neben das Fenster
+    d.addEventListener('close', finish);
+    d.addEventListener('click', backdrop);
+    $('#dlgForm').addEventListener('submit', submit);
+    $('#dlgCancel').addEventListener('click', abort);
+    d.showModal();
+    if (input) { field.focus(); field.select(); } else $('#dlgOk').focus();
+  });
+}
+const askText = (opts) => dialog({ ...opts, input: true });
+const askConfirm = (opts) => dialog({ ...opts, input: false });
+
+function say(text, isErr) {
+  const here = tab === 'settings' ? ['#msg', '#setmsg'] : ['#msg'];   // Hinweise zum Sender gehören zum Player, nicht in die Einstellungen
+  for (const sel of here) {
+    const m = $(sel);
+    m.textContent = text || '';
+    m.className = isErr ? 'err' : '';
+  }
+}
+
+/* ---------- Was läuft wo? ---------- */
+// Browser, TV-Box und Plex sind unabhängig und können gleichzeitig laufen, auch mit verschiedenen Sendern.
+// Browser und Plex können außerdem mehrere Streams holen (mehrere Fenster, mehrere Tuner), auch vom selben Sender:
+// dann steht die Anzahl am Abzeichen.
+const browserCount = (id) => Math.max(browserMap.get(id) || 0, localId === id ? 1 : 0);
+const plexCount = (id) => plexMap.get(id) || 0;
+const pbBadge = (kind, sym, label, tip, n) =>
+  `<span class="pb ${kind}" title="${esc(tip)}"><b>${sym}</b><i>${esc(label)}</i>${n > 1 ? `<em>×${n}</em>` : ''}</span>`;
+const pbHere = (n) => pbBadge('here', '▶', t('pb.browser'), n > 1 ? t('pb.browserTipN', { n }) : t('pb.browserTip'), n);
+const pbBox = () => pbBadge('box', '⎘', t('pb.box'), t('pb.boxTip'), 1);
+const pbPlex = (n) => pbBadge('plex', '❯', t('pb.plex'), n > 1 ? t('pb.plexTipN', { n }) : t('pb.plexTip'), n);
+const badgesFor = (id) => (browserCount(id) ? pbHere(browserCount(id)) : '') + (boxChan === id ? pbBox() : '') +
+  (plexCount(id) ? pbPlex(plexCount(id)) : '');
+const playingClasses = (id) => `${browserCount(id) ? ' on-here' : ''}${boxChan === id ? ' on-box' : ''}${plexCount(id) ? ' on-plex' : ''}`;
+const isPlaying = (id) => !!id && (browserCount(id) > 0 || boxChan === id || plexCount(id) > 0);
+const mapKey = (m) => [...m].sort().map(([k, v]) => `${k}:${v}`).join(',');
+const resName = (h) => (h >= 2160 ? '4K' : `${h}p`);
+const pbUp = (s) => `<span class="pb up" title="${esc(t(s.kind === 'ai' ? 'up.ai' : 'up.lanczos', { h: resName(s.height) }))}"><b>↑</b><i>${resName(s.height)}</i></span>`;
+const upsFor = (id) => scaleList.filter((s) => s.id === id).map(pbUp).join('');
+
+function refreshPlaying(force) {
+  const onSel = !!selected && isPlaying(selected.id);
+  $('#livetag').hidden = !onSel;
+  $('#nowbadges').innerHTML = selected ? badgesFor(selected.id) + upsFor(selected.id) : '';
+  // Übersicht: was läuft gerade wo (anklickbar, wählt den Sender aus)
+  const cap = [];
+  const chip = (id, badge) => { if (byId.get(id)) cap.push(`<button class="cap" data-id="${id}">${badge} ${esc(byId.get(id).name)}</button>`); };
+  const here = new Set(browserMap.keys());
+  if (localId) here.add(localId);
+  here.forEach((id) => chip(id, pbHere(browserCount(id))));
+  if (boxChan) chip(boxChan, pbBox());
+  plexMap.forEach((n, id) => chip(id, pbPlex(n)));
+  scaleList.forEach((s) => chip(s.id, pbUp(s)));
+  $('#playcap').innerHTML = cap.join('');
+  $('#playcap').hidden = !cap.length;
+  $('#miniStop').style.display = localId ? '' : 'none';
+  const key = `${localId}|${boxChan}|${mapKey(plexMap)}|${mapKey(browserMap)}|${scaleList.map((s) => s.id + s.kind + s.height).join(',')}`;
+  reportViewing();
+  if (key === playingKey && !force) return;
+  playingKey = key;
+  renderList();
+  if (tab === 'guide') renderGuide();
+}
+
+/* Dieses Fenster meldet dem Server, was es abspielt, damit andere Fenster und Geräte es sehen (und mitzählen).
+   Das Lebenszeichen kommt mit jeder Box-Abfrage (alle 4 s); der Server vergisst Fenster nach 30 s Stille. */
+const clientId = (() => {
+  let id = '';
+  try { id = sessionStorage.getItem('clientId') || ''; } catch (_) { /* egal */ }
+  if (!id) {
+    id = (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now());
+    try { sessionStorage.setItem('clientId', id); } catch (_) { /* egal */ }
+  }
+  return id;
+})();
+let reportedId;           // zuletzt gemeldeter Sender (undefined = noch nie)
+let reportedAt = 0;
+function reportViewing(beat) {
+  if (reportedId === undefined && !localId) return;
+  if (!beat && reportedId === localId) return;
+  if (beat && !localId) return;
+  reportedId = localId;
+  reportedAt = Date.now();
+  api('/api/viewing', { client: clientId, id: localId }).catch(() => { /* beim nächsten Lebenszeichen wieder */ });
+}
+window.addEventListener('pagehide', () => {
+  try { navigator.sendBeacon('/api/viewing', new Blob([JSON.stringify({ client: clientId, id: null })], { type: 'application/json' })); } catch (_) { /* egal */ }
+});
+
+/* ---------- Sortierung der Favoriten ---------- */
+const byName = (a, b) => a.name.localeCompare(b.name, LANG, { sensitivity: 'base' });
+const countryKey = (c) => (c.country ? countryName(c.country) : '￿');
+const SORTS = {
+  custom: (a, b) => a.fav_pos - b.fav_pos,
+  name: byName,
+  country: (a, b) => countryKey(a).localeCompare(countryKey(b), LANG) || byName(a, b),
+  group: (a, b) => (a.group || '￿').localeCompare(b.group || '￿', LANG) || byName(a, b),
+};
+const reorderable = () => tab === 'fav' && sortMode === 'custom';
+const favIds = () => channels.filter((c) => c.favorite).sort(SORTS.custom).map((c) => c.id);
+
+async function commitOrder(ids) {
+  ids.forEach((id, i) => { byId.get(id).fav_pos = i; });
+  applyFilters(true);
+  try { await api('/api/favorites/order', { ids }); } catch (e) { say(t('say.orderFail', { err: e.message }), true); }
+}
+
+// Sender `id` direkt vor/nach `targetId` einordnen (Reihenfolge aller Favoriten, nicht nur der sichtbaren)
+function moveNextTo(id, targetId, after) {
+  const ids = favIds().filter((x) => x !== id);
+  ids.splice(ids.indexOf(targetId) + (after ? 1 : 0), 0, id);
+  return commitOrder(ids);
+}
+
+/* ---------- Liste ---------- */
+function applyFilters(keepScroll) {
+  const q = $('#q').value.trim().toLowerCase();
+  const country = $('#country').value;
+  const group = $('#group').value;
+  const health = $('#health').value;
+  const healthy = (c) => (health === 'ok' ? !c.offline && !!c.info : health === 'notoff' ? !c.offline : true);   // info: nur erfolgreich getestete Sender
+  const matches = channels.filter((c) =>
+    (tab === 'all' || c.favorite) && (!country || c.country === country) && (!group || c.group === group) && healthy(c) &&
+    (!q || c.name.toLowerCase().includes(q) || c.original.toLowerCase().includes(q)));
+  const favs = matches.filter((c) => c.favorite).sort(SORTS[sortMode]);
+  view = favs.concat(matches.filter((c) => !c.favorite)); // Favoriten stehen immer oben
+  if (!keepScroll) $('#list').scrollTop = 0;
+  $('#count').textContent = t('f.count', { n: view.length, total: tab === 'fav' ? favIds().length : channels.length });
+  $('#favcount').textContent = favIds().length ? `(${favIds().length})` : '';
+  $('#hint').hidden = !reorderable();
+  $('#testAll').textContent = t('test.all', { n: view.length });
+  $('#testAll').disabled = testRunning || !view.length;
+  renderList();
+}
+
+/* ---------- Programmdaten ---------- */
+const nowSec = () => Math.floor(Date.now() / 1000);
+const fmtTime = (s) => new Date(s * 1000).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' });
+const progress = (p) => Math.max(0, Math.min(100, ((nowSec() - p.start) / (p.stop - p.start)) * 100));
+
+async function loadEpgNow() {
+  try { epgNow = await api('/api/epg/now'); renderList(); } catch (_) { /* Programm ist optional */ }
+}
+function renderEpgCard(programmes) {
+  const card = $('#epgcard');
+  card.hidden = !selected;
+  if (!selected) return;
+  const n = nowSec();
+  const cur = programmes.find((p) => p.start <= n && n < p.stop);
+  const next = programmes.filter((p) => p.start >= (cur ? cur.stop : n)).slice(0, 6);
+  if (!cur && !next.length) {
+    $('#epgnow').innerHTML = `<div class="epgnone">${esc(t('epg.none'))}</div>`;
+    $('#epgnext').innerHTML = '';
+    return;
+  }
+  $('#epgnow').innerHTML = cur
+    ? `<div class="epgcur"><span class="epgtime">${fmtTime(cur.start)}-${fmtTime(cur.stop)}</span> <b>${esc(cur.title)}</b>` +
+      `${cur.category ? ` <span class="epgcat">${esc(cur.category)}</span>` : ''}` +
+      `<i class="bar wide"><b style="width:${progress(cur).toFixed(0)}%"></b></i>` +
+      `${cur.desc ? `<p class="epgdesc">${esc(cur.desc.replace(/\\r\\n|\\n|\\r/g, '\n'))}</p>` : ''}</div>`
+    : `<div class="epgnone">${esc(t('epg.noneNow'))}</div>`;
+  $('#epgnext').innerHTML = next.map((p) =>
+    `<li><span class="epgtime">${fmtTime(p.start)}</span> ${esc(p.title)}</li>`).join('');
+}
+
+async function loadEpgCard() {
+  const id = selected && selected.id;
+  if (!id) return;
+  try {
+    const r = await api(`/api/epg/channel/${id}?hours=12`);
+    if (selected && selected.id === id) renderEpgCard(r.programmes);
+  } catch (_) { if (selected && selected.id === id) renderEpgCard([]); }
+}
+
+function tickEpg() { loadEpgNow(); loadEpgCard(); if (tab === 'guide') loadGuide(); }
+
+const ICON_PLAY ='<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M7 4.5v15l13-7.5z" fill="currentColor"/></svg>';
+const ICON_CAST = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+  '<path d="M3 7V5.5A1.5 1.5 0 0 1 4.5 4h15A1.5 1.5 0 0 1 21 5.5v13a1.5 1.5 0 0 1-1.5 1.5H14"/>' +
+  '<path d="M3 11a9 9 0 0 1 9 9M3 15.5A4.5 4.5 0 0 1 7.5 20"/><circle cx="3.6" cy="19.6" r=".9" fill="currentColor"/></svg>';
+
+const ICON_OFF = '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/></svg>';
+// kleines Offline-Symbol: der letzte Stream-Test schlug fehl; verschwindet, sobald der Sender spielt oder ein Test gelingt
+const offBadge = (c) => (c.offline
+  ? `<span class="offl" title="${esc(t('offline'))}${c.offline_msg ? ': ' + esc(serverMsg(c.offline_msg)) : ''}" aria-label="${esc(t('offline'))}">${ICON_OFF}</span>` : '');
+
+/* Stream-Eigenschaften aus dem Test: Auflösung, Bitrate, Codecs als kleine Chips hinter dem Namen */
+const SVG_ATTR = 'viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"';
+const ICON_VID = `<svg ${SVG_ATTR}><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9.5v5l4.5-2.5z" fill="currentColor"/></svg>`;
+const ICON_AUD = `<svg ${SVG_ATTR}><path d="M4 9.5v5h4l5 4v-13l-5 4z" fill="currentColor"/><path d="M16.5 9a4.5 4.5 0 0 1 0 6"/></svg>`;
+const fmtBr = (k) => (k >= 1000 ? (k / 1000).toFixed(1).replace(/\.0$/, '') + ' Mbit/s' : `${Math.round(k)} kbit/s`);
+const fmtBrShort = (k) => (k >= 1000 ? (k / 1000).toFixed(1).replace(/\.0$/, '') + 'M' : `${Math.round(k)}k`);
+
+function infoBadges(c) {
+  const i = c.info;
+  if (!i) return '';
+  const fps = i.fps ? `${i.fps} fps` : '';
+  const res = i.h ? `${i.h}p${i.fps > 30 ? Math.round(i.fps) : ''}` : '';
+  const vb = i.vbr || i.tbr;                               // ohne Video-Wert: Gesamtbitrate (Video + Audio) mit Σ
+  const out = [];
+  if (res || i.vc || vb) {
+    const tip = [t('info.video'), i.res, fps, i.vc, i.vbr ? fmtBr(i.vbr) : (i.tbr ? t('info.total', { br: fmtBr(i.tbr) }) : '')]
+      .filter(Boolean).join(' · ') + (i.n > 1 ? `\n${t('info.best', { n: i.n })}` : '');
+    out.push(`<span class="mi" title="${esc(tip)}">${ICON_VID}${res ? `<span>${esc(res)}</span>` : ''}` +
+      `${i.vc ? `<span class="opt">${esc(i.vc)}</span>` : ''}` +
+      `${vb ? `<span class="opt">${i.vbr ? '' : 'Σ'}${fmtBrShort(vb)}</span>` : ''}</span>`);
+  }
+  if (i.ac || i.abr) {
+    const tip = [t('info.audio'), i.ac, i.abr ? fmtBr(i.abr) : ''].filter(Boolean).join(' · ');
+    out.push(`<span class="mi" title="${esc(tip)}">${ICON_AUD}${i.ac ? `<span>${esc(i.ac)}</span>` : ''}` +
+      `${i.abr ? `<span class="opt">${fmtBrShort(i.abr)}</span>` : ''}</span>`);
+  }
+  return out.join('');
+}
+
+function rowHtml(c, i) {
+  const rd = reorderable();
+  const logo = c.logo
+    ? `<img class="logo" loading="lazy" referrerpolicy="no-referrer" src="${esc(c.logo)}" alt="" onerror="this.style.visibility='hidden'">`
+    : '<span class="logo"></span>';
+  const sub = [c.country ? countryName(c.country) : '', c.group, c.kept ? t('row.kept') : ''].filter(Boolean).join(' · ');
+  const e = epgNow[c.id];
+  const epg = e
+    ? `<div class="epg"><span class="epgt">${esc(t('row.now', { title: e.now.title }))}</span>` +
+      `<i class="bar"><b style="width:${progress(e.now).toFixed(0)}%"></b></i></div>`
+    : '';
+  const grip = rd ? `<span class="grip" title="${esc(t('row.drag'))}">☰</span>` : '';
+  const arrows = rd
+    ? `<button class="ic" data-act="up" title="${esc(t('row.up'))}" aria-label="${esc(t('row.up'))}" ${i === 0 ? 'disabled' : ''}>▲</button>` +
+      `<button class="ic" data-act="down" title="${esc(t('row.down'))}" aria-label="${esc(t('row.down'))}" ${i === view.length - 1 ? 'disabled' : ''}>▼</button>`
+    : '';
+  // Raster: Nummer | Logo | Zeilen: 1. Name + Badges (volle Breite), 2. Untertitel | Symbole, 3. "Jetzt" (volle Breite)
+  return `<div class="row${selected && selected.id === c.id ? ' sel' : ''}${dragId === c.id ? ' dragging' : ''}` +
+    `${playingClasses(c.id)}${c.offline ? ' off' : ''}" ` +
+    `style="top:${i * ROW}px" data-id="${c.id}" tabindex="0"${rd ? ' draggable="true"' : ''}>` +
+    `<div class="lead">${grip}<span class="num">${String(i + 1).padStart(3, '0')}</span></div>${logo}` +
+    `<div class="nmrow"><span class="nm">${esc(c.name)}${c.renamed ? ' ✎' : ''}</span>${offBadge(c)}${infoBadges(c)}${badgesFor(c.id)}</div>` +
+    `<div class="sub">${esc(sub)}</div>` +
+    `<div class="acts">${arrows}<button class="ic play" data-act="watch" title="${esc(t('row.watch'))}" aria-label="${esc(t('row.watch'))}">${ICON_PLAY}</button>` +
+    `<button class="ic cast" data-act="cast" title="${esc(!boxConfigured ? t('row.boxSetup') : boxOnline ? t('row.cast') : t('row.boxOff'))}" aria-label="${esc(t('row.cast'))}" ${castUsable() ? '' : 'disabled'}>${ICON_CAST}</button>` +
+    `<button class="ic star${c.favorite ? ' on' : ''}" data-act="star" title="${esc(t('row.fav'))}" aria-label="${esc(t('row.fav'))}" aria-pressed="${!!c.favorite}">${c.favorite ? '★' : '☆'}</button>` +
+    `<button class="ic" data-act="edit" title="${esc(t('row.rename'))}" aria-label="${esc(t('row.rename'))}">✎</button></div>${epg}</div>`;
+}
+
+function renderList() {
+  const box = $('#list');
+  if (!view.length && state) {
+    box.innerHTML = `<div class="emptylist">${esc(t(tab === 'fav' && !$('#q').value && !$('#country').value && !$('#group').value ? 'list.noFavs' : 'list.noHits'))}</div>`;
+    return;
+  }
+  const top = box.scrollTop;
+  const first = Math.max(0, Math.floor(top / ROW) - 5);
+  const last = Math.min(view.length, Math.ceil((top + box.clientHeight) / ROW) + 5);
+  let html = `<div style="height:${view.length * ROW}px"></div>`;
+  for (let i = first; i < last; i++) html += rowHtml(view[i], i);
+  box.innerHTML = html;
+}
+
+let raf = 0;
+$('#list').addEventListener('scroll', () => {
+  if (!raf) raf = requestAnimationFrame(() => { raf = 0; if (!dragId) renderList(); });
+});
+
+$('#list').addEventListener('click', async (e) => {
+  const row = e.target.closest('.row');
+  if (!row) return;
+  const c = byId.get(row.dataset.id);
+  const act = e.target.closest('[data-act]')?.dataset.act;
+  const i = view.indexOf(c);
+  try {
+    if (act === 'star') {
+      if (!c.favorite) c.fav_pos = favIds().length; // neue Favoriten ans Ende
+      await api('/api/favorite', { id: c.id, on: !c.favorite });
+      c.favorite = !c.favorite;
+      if (!c.favorite) c.fav_pos = null;
+      applyFilters(true);
+    } else if (act === 'watch') {
+      await select(c);
+      playHere();
+    } else if (act === 'cast') {
+      await select(c);
+      await castHere();
+    } else if (act === 'up' && i > 0) {
+      await moveNextTo(c.id, view[i - 1].id, false);
+    } else if (act === 'down' && i < view.length - 1) {
+      await moveNextTo(c.id, view[i + 1].id, true);
+    } else if (act === 'edit') {
+      await renameChannel(c);
+    } else if (!act) {
+      await select(c);
+    }
+  } catch (err) { say(err.message, true); }
+});
+
+async function renameChannel(c) {
+  const n = await askText({ title: t('dlg.rename'), message: t('row.renamePrompt', { orig: c.original }), value: c.name, ok: t('dlg.save') });
+  if (n === null) return;
+  await api('/api/rename', { id: c.id, name: n });
+  c.renamed = n.trim() !== '';
+  c.name = c.renamed ? n.trim() : c.original;
+  if (selected && selected.id === c.id) $('#title').textContent = c.name;
+  applyFilters(true);
+}
+
+/* Ziehen (Maus). Auf Touch-Geräten funktionieren die Pfeile ▲▼. */
+const list = $('#list');
+list.addEventListener('dragstart', (e) => {
+  const row = e.target.closest('.row');
+  if (!row || !reorderable()) return;
+  dragId = row.dataset.id;
+  e.dataTransfer.effectAllowed = 'move';
+  e.dataTransfer.setData('text/plain', dragId);
+  row.classList.add('dragging');
+});
+list.addEventListener('dragover', (e) => {
+  if (!dragId) return;
+  e.preventDefault();
+  list.querySelectorAll('.drop').forEach((r) => r.classList.remove('drop'));
+  const row = e.target.closest('.row');
+  if (row) row.classList.add('drop');
+  const r = list.getBoundingClientRect(); // am Rand automatisch scrollen
+  if (e.clientY < r.top + 36) list.scrollTop -= 14;
+  else if (e.clientY > r.bottom - 36) list.scrollTop += 14;
+});
+list.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.classList && e.target.classList.contains('row')) e.target.click(); });
+list.addEventListener('drop', async (e) => {
+  if (!dragId) return;
+  e.preventDefault();
+  const row = e.target.closest('.row');
+  const src = dragId;
+  dragId = null;
+  if (!row || row.dataset.id === src) { renderList(); return; }
+  const after = view.findIndex((c) => c.id === src) < view.findIndex((c) => c.id === row.dataset.id);
+  await moveNextTo(src, row.dataset.id, after);
+});
+list.addEventListener('dragend', () => { dragId = null; renderList(); });
+
+function setTab(t) {
+  tab = t;
+  $('#setmsg').textContent = '';
+  if (t !== 'help' && t !== 'settings') remember('tab', t); // Hilfe und Einstellungen werden nicht gemerkt: nach dem Neuladen wieder die Senderliste
+  for (const [key, id] of [['all', '#tabAll'], ['fav', '#tabFav'], ['guide', '#tabGuide'], ['help', '#tabHelp'], ['settings', '#tabSettings']]) {
+    $(id).classList.toggle('on', t === key);
+    $(id).setAttribute('aria-selected', String(t === key));
+  }
+  $('main').classList.toggle('guide-mode', t === 'guide');
+  $('main').classList.toggle('help-mode', t === 'help');
+  $('main').classList.toggle('settings-mode', t === 'settings');
+  if (window.dashTick) dashTick();
+  if (t === 'guide') { gFrom = guideStart(); loadGuide(); } else if (t === 'help') loadHelp(); else if (t !== 'settings') applyFilters(false);
+}
+// Unter-Tabs in Hilfe und Einstellungen: jede Karte trägt data-sub, sichtbar ist nur die der gewählten Seite
+function setSub(root, sub, save = true) {
+  const box = $('#' + root);
+  const known = [...box.querySelectorAll('.subtab')].map((b) => b.dataset.sub);
+  if (!known.includes(sub)) sub = known[0];
+  box.querySelectorAll('.subtab').forEach((b) => {
+    b.classList.toggle('on', b.dataset.sub === sub);
+    b.setAttribute('aria-selected', String(b.dataset.sub === sub));
+  });
+  box.querySelectorAll('[data-sub]:not(.subtab)').forEach((el) => el.classList.toggle('sub-off', el.dataset.sub !== sub));
+  if (save) remember('sub.' + root, sub);
+  box.querySelector('.subtab.on')?.scrollIntoView({ inline: 'center', block: 'nearest' });   // am Handy steht die Leiste sonst halb draußen
+  if (window.dashTick) dashTick();
+}
+for (const root of ['help', 'settings']) {
+  $('#' + root).querySelectorAll('.subtab').forEach((b) => { b.onclick = () => setSub(root, b.dataset.sub); });
+  let saved = '';
+  try { saved = localStorage.getItem('sub.' + root) || ''; } catch (_) { /* egal */ }
+  setSub(root, saved, false);
+}
+$('#tabGuide').onclick = () => setTab('guide');
+$('#tabHelp').onclick = () => setTab('help');
+$('#tabSettings').onclick = () => { setTab('settings'); loadNetworks(); loadPlexAddr(); loadBoxCard(); loadLogging(); loadLists(); };
+$('#tabAll').onclick = () => setTab('all');
+$('#tabFav').onclick = () => setTab('fav');
+$('#sort').addEventListener('change', (e) => { sortMode = e.target.value; remember('sortMode', sortMode); applyFilters(true); });
+['#q', '#country', '#group', '#health'].forEach((s) => $(s).addEventListener('input', () => { applyFilters(false); markFilter(); }));
+$('#health').addEventListener('change', () => remember('health', $('#health').value));
+
+/* ---------- Eigene Filter ---------- */
+let savedFilters = [];
+const filterNow = () => ({ q: $('#q').value, country: $('#country').value, group: $('#group').value, health: $('#health').value });
+function renderFilters() {
+  const sel = $('#savedFilter'), cur = sel.value;
+  sel.innerHTML = `<option value="">${esc(t('f.none'))}</option>` + savedFilters.map((f) => `<option value="${esc(f.name)}">${esc(f.name)}</option>`).join('');
+  sel.value = savedFilters.some((f) => f.name === cur) ? cur : '';
+  $('#filterDel').hidden = !sel.value;
+}
+function markFilter() {                      // von Hand geändert: der gespeicherte Filter gilt nicht mehr
+  const f = savedFilters.find((x) => x.name === $('#savedFilter').value);
+  if (f && JSON.stringify(filterNow()) !== JSON.stringify({ q: f.q, country: f.country, group: f.group, health: f.health })) { $('#savedFilter').value = ''; $('#filterDel').hidden = true; }
+}
+async function loadFilters() {
+  try { savedFilters = await api('/api/filters'); } catch (_) { savedFilters = []; }
+  renderFilters();
+}
+$('#savedFilter').addEventListener('change', (e) => {
+  const f = savedFilters.find((x) => x.name === e.target.value);
+  $('#filterDel').hidden = !f;
+  if (!f) return;
+  $('#q').value = f.q;
+  $('#country').value = f.country;
+  $('#group').value = f.group;
+  $('#health').value = f.health;
+  remember('health', f.health);
+  applyFilters(false);
+});
+$('#filterSave').onclick = async () => {
+  const name = await askText({ title: t('f.saveTitle'), message: t('f.saveMsg'), value: $('#savedFilter').value, ok: t('f.save') });
+  if (!name || !name.trim()) return;
+  try {
+    savedFilters = await api('/api/filters', { name, ...filterNow() });
+    renderFilters();
+    $('#savedFilter').value = name.trim().slice(0, 60);
+    $('#filterDel').hidden = false;
+  } catch (e) { say(e.message, true); }
+};
+$('#filterDel').onclick = async () => {
+  try {
+    savedFilters = await api('/api/filters/remove', { name: $('#savedFilter').value });
+    $('#savedFilter').value = '';
+    renderFilters();
+  } catch (e) { say(e.message, true); }
+};
+
+/* ---------- Hilfe ---------- */
+const copyBtn = (text) => `<button class="copy ghost" data-copy="${esc(text)}" title="${esc(t('copyTip'))}">${esc(t('copy'))}</button>`;
+const kvRow = (label, value, extra) =>
+  `<div class="kv${extra || ''}"><span class="lbl">${esc(label)}</span><code>${esc(value)}</code>${copyBtn(value)}</div>`;
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch (_) { /* unsicherer Kontext (http://192.168…): Ersatzweg */ }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.cssText = 'position:fixed;opacity:0';
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (_) { /* egal */ }
+  ta.remove();
+  return ok;
+}
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('button.copy');
+  if (!b) return;
+  const old = b.textContent;
+  b.textContent = (await copyText(b.dataset.copy)) ? t('copied') : t('copyFail');
+  setTimeout(() => { b.textContent = old; }, 1300);
+});
+
+async function loadHelp() {
+  let h;
+  try { h = await api('/api/help'); } catch (e) { $('#helpAddrs').textContent = t('help.fail', { err: e.message }); return; }
+  $('#helpPort').textContent = h.port;
+  $('#helpYou').textContent = h.you || location.host;
+  $('#helpAddrs').innerHTML = h.addresses.map((a) =>
+    `<div class="kv${a.for_box ? ' box' : ''}"><code>${esc(a.url)}</code>${copyBtn(a.url)}` +
+    `<small>${a.kind === 'hostname' ? t('addr.hostname') : `${esc(a.iface)} · ${esc(t('addr.' + a.kind))}`}` +
+    `${a.for_box ? t('addr.forBox') : ''}</small></div>`).join('');
+  const p = h.plex;
+  $('#helpTag').textContent = p.tag;
+  $('#helpPlex').innerHTML =
+    kvRow(t('help.tunerAddr'), p.tuner) + kvRow(t('help.xmltv'), p.xmltv) +
+    kvRow(t('help.discover'), p.discover) + kvRow(t('help.lineup'), p.lineup) +
+    kvRow(t('help.stream'), p.stream) + kvRow(t('help.logo'), p.logo) + kvRow(t('help.devId'), p.device_id) +
+    `<div class="kv"><span class="lbl">${esc(t('help.tuners'))}</span><code>${esc(t('help.tunersBusy', { busy: p.busy, tuners: p.tuners }))}</code></div>`;
+  $('#helpNums summary').textContent = t('help.nums', { n: p.channels.length });
+  $('#helpNumList').innerHTML = p.channels.length
+    ? p.channels.map((c) => `<div><span>${c.nr}</span>${esc(c.name)}</div>`).join('')
+    : `<div class="hnote">${esc(t('help.noFavs'))}</div>`;
+  const c = h.cast;
+  $('#helpCast').innerHTML = kvRow(t('help.boxName'), c.name) + kvRow(t('help.boxHost'), c.host || '-') +
+    (c.pc_ip ? kvRow(t('help.pcIp'), c.pc_ip) + kvRow(t('help.castLink'), c.stream) : '');
+  const s = h.system;
+  $('#helpSys').innerHTML = kvRow(t('help.version'), s.version) + kvRow(t('help.dataDir'), s.data_dir) + kvRow('ffmpeg', s.ffmpeg) +
+    `<div class="kv"><span class="lbl">${esc(t('help.ffprobe'))}</span><code>${esc(s.ffprobe ? t('help.found') : t('help.notFound'))}</code></div>` +
+    `<div class="kv"><span class="lbl">${esc(t('help.pillow'))}</span><code>${esc(s.pillow ? t('help.found') : t('help.noPillow'))}</code></div>` +
+    `<div class="kv"><span class="lbl">${esc(t('help.encoders'))}</span><code>${esc(s.encoders.join(', ') || '-')}</code></div>` +
+    kvRow(t('help.playlist'), s.playlist_url) +
+    `<div class="kv"><span class="lbl">${esc(t('help.channels'))}</span><code>${s.channels}</code></div>`;
+}
+
+/* ---------- TV-Guide ---------- */
+const PX_H = 240;        // Pixel pro Stunde (30 min = 120 px)
+const G_HOURS = 12;      // Breite des Fensters
+let gFrom = 0;           // Fensterbeginn (Unix-Sekunden)
+let gData = {};
+
+const guideStart = () => { const n = nowSec(); return n - (n % 1800) - 1800; };
+const guideChannels = () => channels.filter((c) => c.favorite).sort(SORTS[sortMode]).slice(0, 60);
+
+async function loadGuide() {
+  const list = guideChannels();
+  if (!list.length) { gData = {}; renderGuide(); return; }
+  const to = gFrom + G_HOURS * 3600;
+  try {
+    gData = await api(`/api/epg/guide?ids=${list.map((c) => c.id).join(',')}&from=${gFrom}&to=${to}`);
+  } catch (e) { gData = {}; say(t('guide.loadFail', { err: e.message }), true); }
+  renderGuide();
+}
+
+function renderGuide() {
+  const list = guideChannels();
+  const to = gFrom + G_HOURS * 3600;
+  const W = G_HOURS * PX_H;
+  const n = nowSec();
+  $('#grange').textContent = `${new Date(gFrom * 1000).toLocaleString(locale(), { weekday: 'short', hour: '2-digit', minute: '2-digit' })} bis ${fmtTime(to)}`;
+  if (!list.length) {
+    $('#gcanvas').innerHTML = `<div class="epgnone gempty">${esc(t('guide.empty'))}</div>`;
+    return;
+  }
+  let head = `<div class="grow ghead"><div class="gch"></div><div class="gline" style="width:${W}px">`;
+  for (let t = 0; t < G_HOURS * 2; t += 1) {
+    head += `<span class="gtick${t % 2 ? ' half' : ''}" style="left:${(t * PX_H) / 2}px">${t % 2 ? '' : fmtTime(gFrom + t * 1800)}</span>`;
+  }
+  head += '</div></div>';
+  const nowLine = n >= gFrom && n < to ? `<div class="gnowline" style="left:${((n - gFrom) / 3600) * PX_H}px"></div>` : '';
+  const rows = list.map((c) => {
+    const items = gData[c.id] || [];
+    const blocks = items.map((p) => {
+      const a = Math.max(p.start, gFrom);
+      const b = Math.min(p.stop, to);
+      if (b <= a) return '';
+      const left = ((a - gFrom) / 3600) * PX_H;
+      const w = Math.max(2, ((b - a) / 3600) * PX_H - 2);
+      const cur = p.start <= n && n < p.stop;
+      return `<div class="gp${cur ? ' now' : ''}" data-id="${c.id}" style="left:${left.toFixed(0)}px;width:${w.toFixed(0)}px" ` +
+        `title="${esc(p.title)} (${fmtTime(p.start)}-${fmtTime(p.stop)})"><b>${esc(p.title)}</b><small>${fmtTime(p.start)}</small></div>`;
+    }).join('');
+    const logo = c.logo ? `<img class="logo" loading="lazy" referrerpolicy="no-referrer" src="${esc(c.logo)}" alt="" onerror="this.style.visibility='hidden'">` : '<span class="logo"></span>';
+    const playing = `${playingClasses(c.id)}${c.offline ? ' off' : ''}`;
+    return `<div class="grow${playing}" data-id="${c.id}"><div class="gch" data-id="${c.id}"><span class="gbadges">${offBadge(c)}${badgesFor(c.id)}</span>${logo}<span class="gname">${esc(c.name)}</span>` +
+      `<button class="ic play" data-act="watch" title="${esc(t('row.watch'))}" aria-label="${esc(t('row.watch'))}">${ICON_PLAY}</button>` +
+      `<button class="ic cast" data-act="cast" title="${esc(t('row.cast'))}" aria-label="${esc(t('row.cast'))}" ${castUsable() ? '' : 'disabled'}>${ICON_CAST}</button></div>` +
+      `<div class="gline" style="width:${W}px">${items.length ? '' : `<div class="gnone">${esc(t('guide.nodata'))}</div>`}${blocks}${nowLine}</div></div>`;
+  });
+  $('#gcanvas').innerHTML = head + rows.join('');
+}
+
+$('#guide').addEventListener('click', async (e) => {
+  const el = e.target.closest('[data-id]');
+  if (!el) return;
+  const c = byId.get(el.dataset.id);
+  const act = e.target.closest('[data-act]')?.dataset.act;
+  try {
+    await select(c);
+    if (act === 'watch') playHere();
+    else if (act === 'cast') await castHere();
+    $('#right').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  } catch (err) { say(err.message, true); }
+});
+$('#gPrev').onclick = () => { gFrom -= 3 * 3600; loadGuide(); };
+$('#gNext').onclick = () => { gFrom += 3 * 3600; loadGuide(); };
+$('#gNow').onclick = () => { gFrom = guideStart(); loadGuide(); };
+
+$('#playcap').addEventListener('click', (e) => {
+  const c = byId.get(e.target.closest('[data-id]')?.dataset.id);
+  if (c) select(c).catch((err) => say(err.message, true));
+});
+
+/* ---------- Auswahl und Wiedergabe ---------- */
+async function select(c) {
+  selected = c;
+  remember('selected', c.id);
+  $('#title').textContent = c.name;
+  $('#title').removeAttribute('data-i18n');
+  updateScope();
+  document.body.classList.add('has-sel');
+  $('#watchBtn').disabled = false;
+  $('#testBtn').disabled = false;
+  $('#castBtn').disabled = !castUsable();
+  $('#retry').hidden = true;
+  say('');
+  loadEpgCard();
+  refreshPlaying();
+  renderList();
+  const pb = await api(`/api/playback/${c.id}`);
+  $('#mode').value = pb.mode;
+  $('#encoder').value = pb.encoder || '';
+  if (pb.forced === 'dash' && selected === c) say(t('say.dash'));
+  else if (pb.forced === 'pipeline' && selected === c) say(t('say.pipeline'));
+}
+
+function stopLocal() {
+  localId = null;
+  refreshPlaying();
+  if (hls) { hls.destroy(); hls = null; }
+  const v = $('#video');
+  v.pause();
+  v.removeAttribute('src');
+  v.load();
+  $('#unwatchBtn').disabled = true;
+  document.body.classList.remove('watching');   // ohne Stream kein leeres Bildfenster
+}
+
+// Ausdrücklich beenden: kein Pausieren, der Stream wird abgebaut und nach dem Neuladen nicht wieder aufgenommen.
+$('#miniStop').onclick = () => $('#unwatchBtn').click();
+$('#unwatchBtn').onclick = () => {
+  stopLocal();
+  remember('resume', '');
+  $('#retry').hidden = true;
+  say('');
+};
+
+// Nach dem Neuladen darf der Browser Autoplay mit Ton ablehnen: dann stumm starten statt gar nicht.
+function startVideo(v) {
+  v.play().catch(() => {
+    v.muted = true;
+    autoMuted = true;
+    v.play().then(() => say(t('say.muted')))
+      .catch(() => say(t('say.clickPlay')));
+  });
+}
+
+function fatal(d) {
+  localId = null;
+  $('#unwatchBtn').disabled = true;
+  document.body.classList.remove('watching');
+  refreshPlaying();
+  remember('resume', '');
+  const net = d.type === Hls.ErrorTypes.NETWORK_ERROR && d.details !== Hls.ErrorDetails.MANIFEST_PARSING_ERROR;
+  say(net ? t('say.netErr') : t('say.fmtErr'), true);
+  $('#retry').hidden = net;
+}
+
+function playHere() {
+  if (!selected) return;
+  const playId = selected.id;
+  stopLocal();
+  remember('resume', playId); // nach Neuladen fortsetzen
+  if (autoMuted) { $('#video').muted = false; autoMuted = false; }
+  $('#retry').hidden = true;
+  say(t('say.loading'));
+  $('#unwatchBtn').disabled = false;                         // auch während des Ladens abbrechbar
+  document.body.classList.add('watching');
+  const src =`/stream/${selected.id}.m3u8?t=browser&sh=${Math.round(screen.height * (window.devicePixelRatio || 1))}`;
+  const v = $('#video');
+  if (window.Hls && Hls.isSupported()) {
+    // Neukodieren braucht bis zum ersten Segment oft 10 s und mehr (Standard-Timeout von hls.js: 10 s)
+    const slow = { maxTimeToFirstByteMs: 45000, maxLoadTimeMs: 45000,
+      timeoutRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 },
+      errorRetry: { maxNumRetry: 1, retryDelayMs: 1000, maxRetryDelayMs: 8000 } };
+    hls = new Hls({ manifestLoadPolicy: { default: slow } });
+    hls.on(Hls.Events.ERROR, (_e, d) => { if (d.fatal) fatal(d); });
+    hls.on(Hls.Events.MANIFEST_PARSED, () => { say(''); localId = playId; refreshPlaying(); startVideo(v); });
+    hls.loadSource(src);
+    hls.attachMedia(v);
+  } else {
+    v.src = src;
+    localId = playId;
+    refreshPlaying();
+    startVideo(v);
+  }
+}
+
+// Der lokale Player bleibt dabei unberührt: Browser und Box laufen unabhängig voneinander.
+function openBoxSettings() {
+  setTab('settings');
+  setSub('settings', 'net');
+  loadNetworks(); loadPlexAddr(); loadBoxCard();
+  say(t('box.none'), true);
+  $('#boxCard').scrollIntoView({ block: 'start' });
+}
+
+async function castHere() {
+  if (!selected) return;
+  if (!boxConfigured) { openBoxSettings(); return; }
+  const id = selected.id;
+  say(t('say.sendingBox'));
+  try {
+    await api('/api/cast/play', { id });
+    say(t('say.playing'));
+    // Die Box braucht bis PLAYING oft 10 s und mehr: so lange gilt der gecastete Sender als aktiv.
+    boxChan = id;
+    boxPending = { id, until: Date.now() + 25000 };
+    refreshPlaying();
+  } catch (e) { say(t('say.castFail', { err: e.message }), true); }
+}
+
+async function retranscode() {
+  await api('/api/playback', { id: selected.id, mode: 'transcode', encoder: $('#encoder').value || null, as_default: false });
+  $('#mode').value = 'transcode';
+  playHere();
+}
+
+/* ---------- Offline-Markierung ---------- */
+function setOffline(id, off, msg) {
+  const c = byId.get(id);
+  if (!c || (!!c.offline === !!off && (c.offline_msg || '') === (off ? msg || '' : ''))) return false;
+  c.offline = off || undefined;
+  c.offline_msg = off ? (msg || '') : undefined;
+  return true;
+}
+function setInfo(id, info) {
+  const c = byId.get(id);
+  const next = info && Object.keys(info).length ? info : undefined;
+  if (!c || JSON.stringify(c.info) === JSON.stringify(next)) return false;
+  c.info = next;
+  return true;
+}
+function applyResult(id, r) { // r: { ok, error, info }
+  return setOffline(id, !r.ok, r.error) | setInfo(id, r.ok ? r.info : null);
+}
+function redrawMarks() { renderList(); if (tab === 'guide') renderGuide(); }
+
+// Läuft ein Sender tatsächlich (Bild im Browser oder PLAYING auf der Box), ist er nicht offline.
+function markOnline(id) {
+  const c = byId.get(id);
+  if (!c || !c.offline) return;
+  setOffline(id, false);
+  redrawMarks();
+  api('/api/online', { id }).catch(() => { /* Markierung bleibt dann beim nächsten Laden */ });
+}
+$('#video').addEventListener('playing', () => { if (localId) markOnline(localId); });
+
+/* ---------- Ganze Liste testen ---------- */
+let testRunning = false;
+let testState = null;   // letzter Stand des Listentests (für die Anzeige nach einem Sprachwechsel)
+let testSince = 0;       // wie viele Ergebnisse des Laufs wir schon haben
+let testTimer = 0;
+const fmtDur = (s) => (s < 90 ? t('dur.s', { n: Math.round(s) }) : t('dur.min', { n: Math.round(s / 60) }));
+
+function showTest(st) {
+  testRunning = st.running;
+  $('#testStop').hidden = !st.running;
+  $('#testAll').disabled = st.running || !view.length;
+  testState = st;
+  $('#testinfo').textContent = st.running ? t('test.running', st)
+    : (st.total ? t('test.last', st) : '');
+}
+
+async function pollTest() {
+  clearTimeout(testTimer);
+  let st;
+  try { st = await api(`/api/testrun?since=${testSince}`); } catch (_) { testTimer = setTimeout(pollTest, 5000); return; }
+  testSince = st.next;
+  let touched = false;
+  for (const r of st.changes) touched = !!applyResult(r.id, r) || touched;
+  if (touched) redrawMarks();
+  const was = testRunning;
+  showTest(st);
+  if (tab === 'settings') { if (was && !st.running) loadLists(); else renderLists(); }
+  if (st.running) testTimer = setTimeout(pollTest, 1500);
+}
+
+$('#testAll').onclick = async () => {
+  const ids = view.map((c) => c.id);
+  if (!ids.length) return;
+  if (ids.length > 50 && !(await askConfirm({ title: t('dlg.test'), message: t('test.confirm', { n: ids.length, dur: fmtDur((ids.length * 1.7) / 10) }), ok: t('dlg.testGo') }))) return;
+  try {
+    testSince = 0;
+    await api('/api/testrun', { ids });
+    pollTest();
+  } catch (e) { say(e.message, true); }
+};
+$('#testStop').onclick = () => api('/api/testrun/stop', {}).then(() => setTimeout(pollTest, 400)).catch((e) => say(e.message, true));
+
+// Schonend: ein Aufruf = Playlist + wenige KB eines Abschnitts der kleinsten Stufe; der Server prüft nie mehrere zugleich.
+async function testStream() {
+  if (!selected) return;
+  const btn = $('#testBtn');
+  const name = selected.name;
+  btn.disabled = true;
+  say(t('say.testing'));
+  const id = selected.id;
+  try {
+    const r = await api('/api/test', { id });
+    if (applyResult(id, r)) redrawMarks();
+    if (r.ok) {
+      const parts = [r.kind, r.media, r.detail].filter(Boolean).join(' · ');
+      say(t('say.testOk', { name, parts, sec: (r.ms / 1000).toFixed(1), kb: Math.round(r.bytes / 1024) }));
+    } else say(t('say.testBad', { name, err: serverMsg(r.error) }), true);
+  } catch (e) { say(t('say.testFail', { err: e.message }), true); }
+  btn.disabled = !selected;
+}
+$('#testBtn').onclick = testStream;
+$('#watchBtn').onclick = playHere;
+$('#castBtn').onclick = castHere;
+$('#retry').onclick = () => retranscode().catch((e) => say(e.message, true));
+$('#applyPb').onclick = async () => {
+  try {
+    const one = $('#scopeOne').checked && selected;
+    await api('/api/playback', {
+      id: one ? selected.id : null, mode: $('#mode').value,
+      encoder: $('#encoder').value || null, as_default: !one,
+    });
+    say(t('pbs.saved'));
+  } catch (e) { say(e.message, true); }
+};
+
+/* ---------- TV-Box ---------- */
+// Die Box hängt oft im WLAN-Hotspot des PCs: einzelne Abfragen schlagen kurz fehl, obwohl der Stream weiterläuft.
+// Erst nach BOX_GRACE leeren Antworten in Folge (je 4 s) verschwindet die Markierung.
+const BOX_GRACE = 3;
+let boxMisses = 0;
+let lastBox = null;       // letzter Status der Box (für die Anzeige nach einem Sprachwechsel)
+function showBoxText() {
+  const b = lastBox;
+  $('#boxtext').textContent = !b ? t('box.unknown') : b.configured === false ? t('box.none')
+    : t('box.line', { name: b.name, online: b.online ? t('box.online') : t('box.offline') }) +
+      (b.state ? ` · ${b.state}` : '') + (b.title ? ` · ${b.title}` : '');
+}
+
+function settleBoxChan(chan) {
+  if (boxPending && Date.now() < boxPending.until) {
+    if (chan === boxPending.id) boxPending = null;  // Box hat umgeschaltet: ab jetzt zählt ihr Status
+    else chan = boxPending.id;                      // noch der alte Stand, IDLE oder offline: gecasteten Sender zeigen
+  } else boxPending = null;
+  if (!chan && boxChan && ++boxMisses < BOX_GRACE) chan = boxChan;
+  else if (chan || !boxChan) boxMisses = 0;
+  boxChan = chan;
+}
+
+// Was läuft gerade wo: Plex-Streams und Browser-Fenster (alle Geräte), je Sender mit Anzahl.
+// Was dort läuft, ist nicht offline (wie bei der Box).
+async function pollActivity() {
+  try {
+    const a = await api('/api/activity');
+    const nextPlex = new Map(Object.entries(a.plex || {}));
+    const nextBrowser = new Map(Object.entries(a.browser || {}));
+    const nextScale = a.scaling || [];
+    const sk = (l) => l.map((s) => s.id + s.kind + s.height).join(',');
+    const changed = mapKey(nextPlex) !== mapKey(plexMap) || mapKey(nextBrowser) !== mapKey(browserMap) || sk(nextScale) !== sk(scaleList);
+    scaleList = nextScale;
+    plexMap = nextPlex;
+    browserMap = nextBrowser;
+    plexMap.forEach((_n, id) => markOnline(id));
+    browserMap.forEach((_n, id) => markOnline(id));
+    if (changed) refreshPlaying(); // sofort anzeigen, nicht erst nach dem (langsameren) Box-Status
+  } catch (_) { /* bei Fehlern bleibt der letzte Stand */ }
+}
+
+async function pollBox() {
+  await pollActivity();
+  reportViewing(true);
+  try {
+    const b = await api('/api/cast/status');
+    const configured = b.configured !== false;
+    const changed = boxOnline !== b.online || boxConfigured !== configured;
+    boxOnline = b.online;
+    boxConfigured = configured;
+    if (changed) renderList(); // Cast-Knöpfe in den Zeilen (de)aktivieren
+    settleBoxChan(b.online ? (b.channel_id || null) : null);
+    if (b.online && b.state === 'PLAYING' && b.channel_id) markOnline(b.channel_id);
+    refreshPlaying();
+    $('#boxbar').className = (b.online ? 'on' : 'off') + (configured ? '' : ' unset');
+    lastBox = b;
+    showBoxText();
+    $('#castBtn').disabled = !castUsable() || !selected;
+    $('#castBtn').title = configured ? '' : t('row.boxSetup');
+    if (b.volume != null && document.activeElement !== $('#vol')) $('#vol').value = Math.round(b.volume * 100);
+  } catch (_) {
+    boxOnline = false;
+    settleBoxChan(null);
+    refreshPlaying();
+    $('#boxbar').className = 'off';
+    lastBox = null;
+    showBoxText();
+  }
+  boxTimer = setTimeout(pollBox, 4000);
+}
+let boxTimer = 0;
+function pollBoxNow() { clearTimeout(boxTimer); pollBox(); }
+$('#stopBtn').onclick = () => api('/api/cast/stop', {}).then(() => { say(t('box.stopped')); boxChan = null; boxPending = null; boxMisses = 0; refreshPlaying(); }).catch((e) => say(e.message, true));
+$('#vol').addEventListener('change', (e) => api('/api/cast/volume', { level: e.target.value / 100 }).catch((err) => say(err.message, true)));
+
+/* ---------- Start / Playlist ---------- */
+function showPlaylistInfo() {
+  if (!state) return;
+  $('#plurl').placeholder = t('pl.phUrl', { url: state.default_playlist_url });
+  const age = state.playlist.age_seconds;
+  $('#plinfo').textContent = t('pl.info', { n: state.playlist.count }) +
+    (age != null ? t('pl.age', { age: age < 5400 ? t('dur.min', { n: Math.round(age / 60) }) : t('dur.h', { n: Math.round(age / 3600) }) }) : '') +
+    (state.playlist.error ? t('pl.error', { err: serverMsg(state.playlist.error) }) : '');
+}
+
+// Hinweis über der Senderliste: was fehlt, damit überhaupt etwas läuft (ffmpeg, Senderliste)
+function renderNotice() {
+  const msgs = [];
+  if (state && state.ffmpeg_ok === false) msgs.push(`<p>${t('nt.ffmpeg')}</p>`);
+  if (state && !channels.length) {
+    const err = state.playlist.error;
+    msgs.push(`<p>${esc(err ? t('nt.emptyErr', { err: serverMsg(err) }) : t('nt.empty'))} <button id="ntReload" class="ghost small" type="button">${esc(t('nt.reload'))}</button></p>`);
+  }
+  const box = $('#notice');
+  box.innerHTML = msgs.join('');
+  box.hidden = !msgs.length;
+  const b = $('#ntReload');
+  if (b) b.onclick = async () => { b.disabled = true; try { await api('/api/playlist', { url: state.playlist.url === state.default_playlist_url ? '' : state.playlist.url }); } catch (e) { say(e.message, true); } await loadAll(); };
+}
+
+async function loadAll() {
+  [state, channels] = await Promise.all([api('/api/state'), api('/api/channels')]);
+  byId = new Map(channels.map((c) => [c.id, c]));
+  if (selected) selected = byId.get(selected.id) || selected; // läuft weiter, auch wenn die neue Liste den Sender nicht kennt
+  const fill = (sel, items) => {
+    const el = $(sel);
+    const cur = el.value;
+    el.innerHTML = el.options[0].outerHTML + items.map((i) => `<option value="${esc(i.v)}">${esc(i.t)}</option>`).join('');
+    el.value = cur;
+  };
+  fill('#country', state.countries.map((c) => ({ v: c, t: countryName(c) })).sort((a, b) => a.t.localeCompare(b.t, LANG)));
+  fill('#group', state.groups.map((g) => ({ v: g, t: g })));
+  $('#encoder').innerHTML = state.encoders.map((e) => `<option value="${esc(e.id)}">${esc(e.label)}</option>`).join('');
+  if (!selected) { $('#mode').value = state.defaults.mode; $('#encoder').value = state.defaults.encoder || ''; }
+  showPlaylistInfo();
+  renderNotice();
+  $('#sort').value = sortMode;
+  setTab(tab);
+  if (!restored) { restored = true; await restoreSession(); }
+}
+
+// Nach dem Neuladen den zuletzt gewählten Sender wieder auswählen und, falls er lokal lief, fortsetzen.
+async function restoreSession() {
+  let id = '', resume = '';
+  try { id = localStorage.getItem('selected') || ''; resume = localStorage.getItem('resume') || ''; } catch (_) { return; }
+  const sel = byId.get(id);
+  const res = byId.get(resume);
+  // Lief im Browser ein anderer Sender als der gewählte, wird er trotzdem fortgesetzt.
+  if (res && res !== sel) { await select(res); playHere(); }
+  if (!sel) return;
+  await select(sel);
+  const i = view.indexOf(sel);
+  if (i >= 0) { $('#list').scrollTop = Math.max(0, (i - 2) * ROW); renderList(); }
+  if (res === sel) playHere();
+}
+
+$('#plLoad').onclick = async () => {
+  try {
+    say(t('pl.loading'));
+    await api('/api/playlist', { url: $('#plurl').value });
+    $('#plurl').value = '';
+    await loadAll();
+    await loadLists();
+    say(t('pl.loaded'));
+  } catch (e) { say(e.message, true); }
+};
+
+/* ---------- Sprache ---------- */
+function setLang(lang, save) {
+  LANG = lang;
+  if (save) remember('lang', lang);
+  $('#lang').value = LANG;
+  applyStatic();
+  renderNotice();
+  renderBoxCard();
+  initRegionNames();
+  if (!selected) $('#title').setAttribute('data-i18n', 'now.none');
+  readRow();
+  if (state) {
+    const pick = (id, key) => { const el = $(id); el.options[0].textContent = t(key); };
+    pick('#country', 'f.allCountries');
+    pick('#group', 'f.allGroups');
+    const sel = $('#country').value;
+    const opts = [...$('#country').options].slice(1);
+    opts.forEach((o) => { o.textContent = countryName(o.value); });
+    opts.sort((a, b) => a.textContent.localeCompare(b.textContent, LANG)).forEach((o) => $('#country').appendChild(o));
+    $('#country').value = sel;
+    showPlaylistInfo();
+    applyFilters(true);
+  }
+  if (testState) showTest(testState);
+  if (tab === 'guide') renderGuide();
+  if (tab === 'help') loadHelp();
+  if (selected) loadEpgCard();
+  showBoxText();
+  refreshPlaying(true);
+  updateScope();
+  renderQuality();
+  renderAutostart();
+  renderNetworks();
+  renderPlexAddr();
+  renderSlate();
+  renderLogging();
+  renderLists();
+  renderFilters();
+  if (window.dashRender) dashRender();
+  delete $('#epgcountries').dataset.ready;   // Ländernamen in der neuen Sprache
+  refreshEpgStatus();
+}
+$('#lang').addEventListener('change', (e) => setLang(e.target.value, true));
+window.addEventListener('resize', () => { const old = ROW; readRow(); if (old !== ROW) renderList(); });

@@ -1,0 +1,15 @@
+[tool.ruff]
+target-version = "py310"
+line-length = 160
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "C4", "I", "SIM", "UP", "PIE", "RET", "ARG", "PLW", "RUF"]
+ignore = [
+    "E501",     # lange Zeilen mit Kommentar rechts sind hier gewollt
+    "UP041",    # asyncio.TimeoutError: unter Python 3.10 nicht dasselbe wie TimeoutError
+    "RUF001", "RUF002", "RUF003",   # typografische Zeichen in deutschen Texten
+    "SIM105",   # try/except/pass ist in Aufräumpfaden schneller gelesen als suppress
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app", "config", "tests"]

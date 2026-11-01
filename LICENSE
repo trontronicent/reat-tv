@@ -1,0 +1,42 @@
+Reat TV License (MIT with attribution)
+
+Copyright (c) 2026 Reat Kay (rkayswiss)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to use,
+copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do
+so, without restriction, subject to the following conditions:
+
+1. Credits. The copyright notice above and this permission notice must be kept
+   in all copies and in all substantial portions of the Software, including
+   modified versions and redistributions in source or binary form.
+
+   Unmodified copies keep the credit line "made with <3 by rkayswiss / Reat Kay"
+   (shown in the footer of the web interface, app/static/index.html, and in
+   README.md).
+
+   If you publish or distribute a modified version, replace that credit line
+   with your own, and show this line in the same places, in the footer of the
+   web interface and in the README:
+
+       based on Reat TV by Reat Kay (https://github.com/trontronicent/reat-tv)
+
+   You may add your own name and credits next to it, but you may not present
+   the modified version as the original Reat TV or as made by Reat Kay.
+
+2. Third-party components keep their own licenses. This license covers only the
+   code written for this project. Libraries, tools, models and data that the
+   Software uses or ships are licensed by their authors under their own terms,
+   which are listed in THIRD_PARTY_NOTICES.md and which you must follow when
+   you use or redistribute them. Nothing in this license grants rights to
+   third-party material, to TV streams, channel logos or programme data that the
+   Software merely fetches from the internet, or to trademarks.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

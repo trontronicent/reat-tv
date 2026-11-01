@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#07090c">
+  <title>Reat TV · IPTV Cast</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%2307090c'/%3E%3Crect x='5' y='8' width='22' height='15' rx='1.5' fill='none' stroke='%2319e3c2' stroke-width='2.5'/%3E%3Cpath d='M12 27h8' stroke='%2319e3c2' stroke-width='2.5'/%3E%3Ccircle cx='16' cy='15.5' r='3' fill='%23ff2d55'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/style.css?v=20261101t">
+</head>
+<body>
+<header class="top">
+  <button id="menuBtn" class="appbtn" type="button" aria-controls="drawer" aria-expanded="false" aria-label="Menü" data-i18n-attr="aria-label:m.menu">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+  </button>
+  <button id="backBtn" class="appbtn" type="button" hidden aria-label="Zurück" data-i18n-attr="aria-label:m.back">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+  </button>
+  <span id="viewTitle" aria-live="polite"></span>
+  <div class="brand">
+    <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+      <rect x="3" y="6" width="26" height="18" rx="2" fill="none" stroke="currentColor" stroke-width="2.4"/>
+      <path d="M11 28h10" stroke="currentColor" stroke-width="2.4"/>
+      <circle cx="16" cy="15" r="3.4" class="rec"/>
+    </svg>
+    <div class="wordmark"><b>REAT&nbsp;TV</b><small>IPTV · CAST</small></div>
+  </div>
+  <label class="langbox"><span class="sr" data-i18n="lang.label">Sprache</span>
+    <select id="lang" aria-label="Sprache" data-i18n-attr="aria-label:lang.label">
+      <option value="de">Deutsch</option>
+      <option value="en">English</option>
+    </select>
+  </label>
+</header>
+
+<div id="scrim"></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<aside id="drawer" aria-label="Menü" data-i18n-attr="aria-label:m.nav" tabindex="-1">
+  <div class="dhead">
+    <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+      <rect x="3" y="6" width="26" height="18" rx="2" fill="none" stroke="currentColor" stroke-width="2.4"/>
+      <path d="M11 28h10" stroke="currentColor" stroke-width="2.4"/>
+      <circle cx="16" cy="15" r="3.4" class="rec"/>
+    </svg>
+    <div class="wordmark"><b>REAT&nbsp;TV</b><small>IPTV · CAST</small></div>
+    <button id="drawerClose" class="appbtn" type="button" aria-label="Menü schließen" data-i18n-attr="aria-label:m.close">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <nav id="drawerNav"></nav>
+  <div id="drawerFoot"></div>
+</aside>
+
+<main>
+  <section id="left" class="panel">
+    <div class="tabs" role="tablist">
+      <button id="tabAll" class="tab on" role="tab" aria-selected="true"><svg class="ti" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span class="tlabel" data-i18n="tab.all">Alle Sender</span></button>
+      <button id="tabFav" class="tab" role="tab" aria-selected="false"><svg class="ti" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 17l-5.2 2.7 1-5.9L3.5 9.7l5.9-.8z"/></svg><span class="tlabel"><span class="desk" data-i18n="tab.fav">★ Favoriten</span><span class="mob" data-i18n="tab.favName">Favoriten</span> <span id="favcount"></span></span></button>
+      <button id="tabGuide" class="tab" role="tab" aria-selected="false"><svg class="ti" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></svg><span class="tlabel" data-i18n="tab.guide">Programm</span></button>
+      <button id="tabHelp" class="tab" role="tab" aria-selected="false"><svg class="ti" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 1-1 1.7M12 17h.01"/></svg><span class="tlabel" data-i18n="tab.help">Hilfe</span></button>
+      <button id="tabSettings" class="tab tab-icon" role="tab" aria-selected="false" aria-label="Einstellungen" title="Einstellungen" data-i18n-attr="aria-label:tab.settings;title:tab.settings"><svg class="ti" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg><span class="tglyph" aria-hidden="true">⚙</span><span class="tlabel only-m" data-i18n="tab.settings">Einstellungen</span></button>
+    </div>
+    <div class="filters">
+      <input id="q" type="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Sender suchen …" aria-label="Suchen" data-i18n-attr="placeholder:f.search;aria-label:f.searchAria">
+      <button id="filterBtn" class="appbtn flt" type="button" aria-expanded="false" aria-controls="fmore" aria-label="Filter" data-i18n-attr="aria-label:m.filter">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
+      </button>
+      <div id="fmore" class="fmore">
+      <select id="country" aria-label="Land" data-i18n-attr="aria-label:f.country"><option value="" data-i18n="f.allCountries">Alle Länder</option></select>
+      <select id="group" aria-label="Kategorie" data-i18n-attr="aria-label:f.group"><option value="" data-i18n="f.allGroups">Alle Kategorien</option></select>
+      <select id="health" aria-label="Quellen" data-i18n-attr="aria-label:f.health">
+        <option value="" data-i18n="f.h.all">Alle Quellen</option>
+        <option value="notoff" data-i18n="f.h.notoff">Ohne Offline-Sender</option>
+        <option value="ok" data-i18n="f.h.ok">Nur getestet funktionierende</option>
+      </select>
+      <div class="savedf">
+        <select id="savedFilter" aria-label="Eigene Filter" data-i18n-attr="aria-label:f.saved"></select>
+        <button id="filterSave" class="ghost small" type="button" data-i18n="f.save">Speichern</button>
+        <button id="filterDel" class="ghost small" type="button" hidden aria-label="Filter löschen" title="Filter löschen" data-i18n-attr="aria-label:f.del;title:f.del">✕</button>
+      </div>
+      <label class="sortbox"><span data-i18n="f.sort">Favoriten sortieren</span>
+        <select id="sort">
+          <option value="custom" data-i18n="sort.custom">Eigene Reihenfolge</option>
+          <option value="name" data-i18n="sort.name">Name A-Z</option>
+          <option value="country" data-i18n="sort.country">Land</option>
+          <option value="group" data-i18n="sort.group">Kategorie</option>
+        </select>
+      </label>
+      <div class="testrow">
+        <button id="testAll" class="ghost small" data-i18n-attr="title:test.allTip">Liste testen</button>
+        <button id="testStop" class="ghost small" hidden data-i18n="test.stop">■ Stopp</button>
+        <span id="testinfo"></span>
+      </div>
+      </div>
+      <div id="count"></div>
+    </div>
+    <div id="notice" class="notice" role="status" hidden></div>
+    <div id="hint" hidden data-i18n="hint.reorder">Zum Ordnen der Favoriten ☰ ziehen oder ▲▼ benutzen.</div>
+    <div id="list"><div class="emptylist" data-i18n="list.loading">Senderliste wird geladen …</div></div>
+    <div id="guide">
+      <div class="gbar">
+        <button id="gPrev" class="ghost small" data-i18n-attr="title:guide.prev;aria-label:guide.prev">◀</button>
+        <button id="gNow" class="ghost small" data-i18n="guide.now">Jetzt</button>
+        <button id="gNext" class="ghost small" data-i18n-attr="title:guide.next;aria-label:guide.next">▶</button>
+        <span id="grange"></span>
+      </div>
+      <div class="gscroll"><div id="gcanvas"></div></div>
+    </div>
+    <div id="help">
+    <div class="subtabs" role="tablist" data-for="help"><button type="button" class="subtab" role="tab" data-sub="access" data-i18n="hs.access"></button><button type="button" class="subtab" role="tab" data-sub="plex" data-i18n="hs.plex"></button><button type="button" class="subtab" role="tab" data-sub="feat" data-i18n="hs.feat"></button><button type="button" class="subtab" role="tab" data-sub="sys" data-i18n="hs.sys"></button></div>
+      <section data-sub="access" class="hcard">
+        <h3 data-i18n="h.reach.title">Erreichbar unter</h3>
+        <p class="hnote" data-i18n-html="h.reach.p1"></p>
+        <div id="helpAddrs"></div>
+        <p class="hnote" data-i18n-html="h.reach.p2"></p>
+      </section>
+
+      <section data-sub="plex" class="hcard">
+        <h3 data-i18n-html="h.plex.title"></h3>
+        <p class="hnote" data-i18n-html="h.plex.p1"></p>
+        <div id="helpPlex"></div>
+        <h4 data-i18n="h.plex.setup">Einrichten</h4>
+        <ol class="hnote" data-i18n-html="h.plex.steps"></ol>
+        <h4 data-i18n="h.plex.good">Gut zu wissen</h4>
+        <ul class="hnote" data-i18n-html="h.plex.goodList"></ul>
+        <h4 data-i18n="h.plex.problems">Probleme in Plex</h4>
+        <ul class="hnote" data-i18n-html="h.plex.problemList"></ul>
+        <details id="helpNums"><summary></summary><div id="helpNumList"></div></details>
+      </section>
+
+      <section data-sub="access" class="hcard">
+        <h3 data-i18n="h.cast.title">TV-Box (Google Cast)</h3>
+        <div id="helpCast"></div>
+        <p class="hnote" data-i18n-html="h.cast.p1"></p>
+      </section>
+
+      <section data-sub="feat" class="hcard">
+        <h3 data-i18n="h.feat.title">Funktionen</h3>
+        <ul class="hnote" data-i18n-html="h.feat.list"></ul>
+        <h4 data-i18n="h.trouble">Fehlersuche</h4>
+        <ul class="hnote" data-i18n-html="h.troubleList"></ul>
+      </section>
+
+      <section data-sub="sys" class="hcard">
+        <h3 data-i18n="h.sys.title">System</h3>
+        <div id="helpSys"></div>
+        <p class="hnote" data-i18n-html="h.sys.p1"></p>
+      </section>
+
+      <section data-sub="sys" class="hcard" id="licenseCard">
+        <h3 data-i18n="h.lic.title">Lizenz und Drittanbieter</h3>
+        <p class="hnote" data-i18n-html="h.lic.p1"></p>
+        <h4 data-i18n="h.lic.thirdTitle">Verwendete Software</h4>
+        <ul class="hnote" data-i18n-html="h.lic.list"></ul>
+        <p class="hnote" data-i18n-html="h.lic.p2"></p>
+      </section>
+    </div>
+    <div id="settings">
+    <div class="subtabs" role="tablist" data-for="settings"><button type="button" class="subtab" role="tab" data-sub="dash" data-i18n="ss.dash"></button><button type="button" class="subtab" role="tab" data-sub="play" data-i18n="ss.play"></button><button type="button" class="subtab" role="tab" data-sub="src" data-i18n="ss.src"></button><button type="button" class="subtab" role="tab" data-sub="net" data-i18n="ss.net"></button><button type="button" class="subtab" role="tab" data-sub="sys" data-i18n="ss.sys"></button></div>
+      <div data-sub="dash" id="dashTiles" class="dtiles"></div>
+      <p data-sub="dash" id="dashErr" class="hnote" hidden data-i18n="status.fail"></p>
+      <div data-sub="dash" id="dashCharts" class="dcharts">
+        <section class="hcard"><h3 data-i18n="d.h.net">Bandbreite (Mbit/s)</h3><div id="dl-net" class="dlegend"></div><canvas id="dc-net"></canvas></section>
+        <section class="hcard"><h3 data-i18n="d.h.streams">Aktive Streams</h3><div id="dl-streams" class="dlegend"></div><canvas id="dc-streams"></canvas></section>
+        <section class="hcard"><h3 data-i18n="d.h.load">Auslastung (%)</h3><div id="dl-load" class="dlegend"></div><canvas id="dc-load"></canvas></section>
+        <section class="hcard"><h3 data-i18n="d.h.ram">Speicher von Reat TV (MB)</h3><div id="dl-ram" class="dlegend"></div><canvas id="dc-ram"></canvas></section>
+      </div>
+      <section data-sub="dash" class="hcard"><h3 data-i18n="d.h.list">Streams</h3><div id="dashStreams" class="dtable"></div></section>
+      <section data-sub="dash" class="hcard" id="dashDevCard" hidden><h3 data-i18n="d.h.devices">Geräte</h3><p class="hnote" data-i18n="d.devNote"></p><div id="dashDevices" class="dtable"></div></section>
+      <div id="dashTip" hidden></div>
+
+      <section data-sub="play" class="hcard">
+        <h3 data-i18n="pbs.summary">Wiedergabe-Einstellungen</h3>
+        <p class="hnote" data-i18n="set.play.note"></p>
+        <div class="pbgrid">
+          <label><span data-i18n="pbs.mode">Modus</span>
+            <select id="mode">
+              <option value="passthrough" data-i18n="pbs.passthrough">Durchleiten</option>
+              <option value="transcode" data-i18n="pbs.transcode">Neu kodieren</option>
+              <option value="auto" data-i18n="pbs.auto">Auto (bei Fehler anbieten)</option>
+            </select>
+          </label>
+          <label><span data-i18n="pbs.encoder">Encoder</span> <select id="encoder"></select></label>
+        </div>
+        <div class="scope" role="radiogroup">
+          <label class="chk"><input type="radio" name="pbScope" id="scopeAll" checked> <span data-i18n="set.scopeAll">Für alle Sender (Standard)</span></label>
+          <label class="chk"><input type="radio" name="pbScope" id="scopeOne" disabled> <span id="scopeOneText"></span></label>
+        </div>
+        <button id="applyPb" class="ghost" data-i18n="pbs.apply">Übernehmen</button>
+      </section>
+
+      <section data-sub="play" class="hcard" id="qualityCard">
+        <h3 data-i18n="q.title">Bildqualität</h3>
+        <p class="hnote" data-i18n="q.note"></p>
+        <div id="qualityRows"></div>
+        <p class="hnote" id="qualityHint" data-i18n="q.hint"></p>
+      </section>
+
+      <section data-sub="src" class="hcard">
+        <h3 data-i18n="set.pl.title">Playlist</h3>
+        <div class="pl">
+          <input id="plurl" placeholder="Andere Playlist-URL (leer = iptv-org)" aria-label="Playlist-URL" data-i18n-attr="placeholder:pl.ph;aria-label:pl.aria">
+          <button id="plLoad" class="ghost" data-i18n="pl.load">Laden</button>
+        </div>
+        <span id="plinfo"></span>
+        <h4 data-i18n="ls.title">Gespeicherte Listen</h4>
+        <div id="savedLists"></div>
+      </section>
+
+      <section data-sub="src" class="hcard" id="epgset">
+        <h3 data-i18n="epgset.summary">Programmdaten</h3>
+        <div id="epgstatus" class="mono"></div>
+        <div id="epgcountries" class="countries"></div>
+        <button id="epgRefresh" class="ghost small" data-i18n="epgset.refresh">Jetzt aktualisieren</button>
+      </section>
+
+      <section data-sub="play" class="hcard" id="slateCard">
+        <h3 data-i18n="slate.title">Übergangsbild</h3>
+        <p class="hnote" data-i18n="slate.note"></p>
+        <select id="slateMode" aria-label="Übergangsbild" data-i18n-attr="aria-label:slate.title"></select>
+        <p class="hnote" id="slateHint"></p>
+      </section>
+
+      <section data-sub="net" class="hcard" id="boxCard">
+        <h3 data-i18n="bx.title">TV-Box (Google Cast)</h3>
+        <p class="hnote" data-i18n="bx.note"></p>
+        <div class="autorow">
+          <select id="boxSel" aria-label="TV-Box" data-i18n-attr="aria-label:bx.title"></select>
+          <button id="boxScan" class="ghost" type="button" data-i18n="bx.scan">Im Netz suchen</button>
+        </div>
+        <p class="hnote" id="boxHint"></p>
+      </section>
+
+      <section data-sub="net" class="hcard" id="plexAddrCard">
+        <h3 data-i18n="pa.title">Adresse für Plex</h3>
+        <p class="hnote" data-i18n="pa.note"></p>
+        <select id="plexAddr" aria-label="Adresse für Plex" data-i18n-attr="aria-label:pa.title"></select>
+        <p class="hnote" id="plexAddrHint"></p>
+        <p class="hnote" data-i18n="pa.logosNote"></p>
+        <select id="plexLogos" aria-label="Senderlogos im Programmführer" data-i18n-attr="aria-label:pa.logos"></select>
+      </section>
+
+      <section data-sub="net" class="hcard" id="networkCard">
+        <h3 data-i18n="net.title">Netzwerke</h3>
+        <p class="hnote" data-i18n="net.note"></p>
+        <div id="networkRows"></div>
+        <p class="hnote" id="networkHint"></p>
+      </section>
+
+      <section data-sub="sys" class="hcard" id="autostartCard" hidden>
+        <h3 data-i18n="auto.title">Windows-Autostart</h3>
+        <p class="hnote" data-i18n="auto.note"></p>
+        <div class="autorow"><span id="autoState"></span> <button id="autoBtn" class="ghost"></button></div>
+      </section>
+
+      <section data-sub="sys" class="hcard" id="logCard">
+        <h3 data-i18n="log.title">Protokolle</h3>
+        <p class="hnote" data-i18n="log.note"></p>
+        <div class="pbgrid">
+          <label><span data-i18n="log.level">Stufe</span>
+            <select id="logLevel">
+              <option value="error" data-i18n="log.l.error">Nur Warnungen und Fehler</option>
+              <option value="info" data-i18n="log.l.info">Normal</option>
+              <option value="debug" data-i18n="log.l.debug">Debug (ausführlich)</option>
+            </select>
+          </label>
+          <label><span data-i18n="log.size">Dateigröße (MB)</span> <input id="logMax" type="number" min="1" max="100"></label>
+          <label><span data-i18n="log.keep">Alte Dateien behalten</span> <input id="logFiles" type="number" min="1" max="20"></label>
+        </div>
+        <p class="hnote" id="logHint"></p>
+        <div class="autorow">
+          <select id="logFile" aria-label="Datei" data-i18n-attr="aria-label:log.file">
+            <option value="errors" data-i18n="log.f.errors">Fehler</option>
+            <option value="app" data-i18n="log.f.app">Alles</option>
+            <option value="gateway" data-i18n="log.f.gateway">Vorposten</option>
+          </select>
+          <button id="logShow" class="ghost" type="button" data-i18n="log.show">Anzeigen</button>
+        </div>
+        <pre id="logText" hidden></pre>
+      </section>
+
+      <div id="setmsg"></div>
+    </div>
+  </section>
+
+  <section id="right" class="panel">
+    <div class="player">
+      <div class="now">
+        <span class="live" id="livetag" hidden data-i18n="now.live">LIVE</span>
+        <h2 id="title" data-i18n="now.none">Kein Sender gewählt</h2>
+        <span class="nowtools">
+          <button id="renameBtn" class="appbtn small-btn" type="button" disabled aria-label="Umbenennen" data-i18n-attr="aria-label:m.rename">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/></svg>
+          </button>
+          <button id="prevCh" class="appbtn small-btn" type="button" disabled aria-label="Vorheriger Sender" data-i18n-attr="aria-label:m.prev">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+          </button>
+          <button id="nextCh" class="appbtn small-btn" type="button" disabled aria-label="Nächster Sender" data-i18n-attr="aria-label:m.next">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+          </button>
+        </span>
+        <span id="nowbadges"></span>
+      </div>
+      <div class="screen"><video id="video" controls playsinline></video></div>
+      <div id="playcap" hidden></div>
+      <div id="msg"></div>
+      <div class="btns">
+        <button id="watchBtn" class="ghost" disabled data-i18n="btn.watch">▶ Hier ansehen</button>
+        <button id="unwatchBtn" class="ghost" disabled data-i18n="btn.unwatch" data-i18n-attr="title:btn.unwatchTip">■ Hier stoppen</button>
+        <button id="castBtn" class="primary" disabled data-i18n="btn.cast">⎘ Auf TV-Box streamen</button>
+        <button id="testBtn" class="ghost" disabled data-i18n="btn.test" data-i18n-attr="title:btn.testTip">Stream testen</button>
+        <button id="retry" class="warn" hidden data-i18n="btn.retry">Neu kodieren</button>
+      </div>
+    </div>
+    <div id="epgcard" class="epgcard" hidden>
+      <div class="epghead" data-i18n="epg.title">Programm</div>
+      <div id="epgnow"></div>
+      <ol id="epgnext"></ol>
+    </div>
+    <div id="boxbar" class="off">
+      <span class="dot"></span><span id="boxtext" data-i18n="box.wait">TV-Box …</span>
+      <button id="stopBtn" class="ghost small" data-i18n="box.stop">■ Stopp</button>
+      <label class="volbox"><span data-i18n="box.vol">Lautstärke</span> <input id="vol" type="range" min="0" max="100" data-i18n-attr="title:box.vol;aria-label:box.vol"></label>
+    </div>
+  </section>
+</main>
+
+<div id="mini" role="region" aria-label="Läuft gerade" data-i18n-attr="aria-label:m.now">
+  <button id="miniOpen" type="button" aria-label="Player öffnen" data-i18n-attr="aria-label:m.open">
+    <span class="mdot" aria-hidden="true"></span><span id="miniTitle"></span>
+  </button>
+  <button id="miniStop" class="appbtn" type="button" aria-label="Hier stoppen" data-i18n-attr="aria-label:btn.unwatch">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1"/></svg>
+  </button>
+  <button id="miniPlay" class="appbtn" type="button" aria-label="Wiedergabe" data-i18n-attr="aria-label:m.toggle">
+    <svg class="i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5l11 7-11 7z"/></svg>
+    <svg class="i-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg>
+  </button>
+</div>
+
+<dialog id="dlg" aria-labelledby="dlgTitle" aria-describedby="dlgMsg">
+  <form id="dlgForm" method="dialog">
+    <h3 id="dlgTitle"></h3>
+    <p id="dlgMsg"></p>
+    <input id="dlgInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" hidden>
+    <div class="dlgbtns">
+      <button id="dlgCancel" class="ghost" type="button"></button>
+      <button id="dlgOk" class="primary" type="submit"></button>
+    </div>
+  </form>
+</dialog>
+
+<footer class="banner">made with <span class="heart" aria-label="love" data-i18n-attr="aria-label:banner.love">♥</span> by <b>rkayswiss / Reat Kay</b></footer>
+
+<script src="/static/vendor/hls.min.js"></script>
+<script src="/static/i18n.js?v=20261101t"></script>
+<script src="/static/i18n.de.js?v=20261101t"></script>
+<script src="/static/i18n.en.js?v=20261101t"></script>
+<script src="/static/app.js?v=20261101t"></script>
+<script src="/static/settings.js?v=20261101t"></script>
+<script src="/static/boot.js?v=20261101t"></script>
+<script src="/static/mobile.js?v=20261101t"></script>
+<script src="/static/dashboard.js?v=20261101t"></script>
+</body>
+</html>

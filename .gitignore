@@ -1,0 +1,8 @@
+venv/
+data/
+start.local.ps1
+__pycache__/
+.pytest_cache/
+logs/
+*.log
+*.log.*

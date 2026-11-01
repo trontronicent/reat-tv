@@ -1,0 +1,325 @@
+'use strict';
+/* Einstellungen: je Karte Laden, Anzeigen und Speichern. Die Funktionen ruft app.js zur Laufzeit auf (Tab, Sprache). */
+
+/* ---------- Einstellungen: Bildqualität ---------- */
+// Pro Ziel (Browser, TV-Box, Plex): Stufe und Zielauflösung. Der Server rechnet nur hoch, wenn der Sender kleiner ist als das Ziel.
+let quality = null;
+const Q_TARGETS = ['browser', 'box', 'plex'];
+async function loadQuality() {
+  try { quality = await api('/api/quality'); renderQuality(); } catch (_) { /* Einstellungen bleiben leer */ }
+}
+function renderQuality() {
+  if (!quality) return;
+  const opt = (v, label, cur, off) => `<option value="${v}"${String(v) === String(cur) ? ' selected' : ''}${off ? ' disabled' : ''}>${esc(label)}</option>`;
+  $('#qualityRows').innerHTML = Q_TARGETS.map((tg) => {
+    const q = quality.targets[tg];
+    const tiers = quality.tiers.map((v) => opt(v, v === 'best' && !quality.ai ? t('q.tier.bestNo') : t('q.tier.' + v), q.tier, v === 'best' && !quality.ai)).join('');
+    const heights = [...(tg === 'browser' ? ['auto'] : []), ...quality.heights].map((v) => opt(v, t('q.h.' + v), q.height)).join('');
+    return `<div class="qrow" data-target="${tg}"><span class="qname">${esc(t('q.' + tg))}</span>` +
+      `<select class="qtier" aria-label="${esc(t('q.tier'))}">${tiers}</select>` +
+      `<select class="qheight" aria-label="${esc(t('q.height'))}"${q.tier === 'off' ? ' disabled' : ''}>${heights}</select></div>`;
+  }).join('');
+}
+$('#qualityRows').addEventListener('change', async (e) => {
+  const row = e.target.closest('[data-target]');
+  if (!row) return;
+  const tier = row.querySelector('.qtier').value;
+  const hv = row.querySelector('.qheight').value;
+  const height = hv === 'auto' ? 'auto' : Number(hv);
+  try {
+    await api('/api/quality', { target: row.dataset.target, tier, height: tier !== 'off' && height === 0 ? 1080 : height });
+    say(t('q.saved'));
+  } catch (err) { say(err.message, true); }
+  loadQuality();
+});
+
+/* ---------- Einstellungen: Übergangsbild ---------- */
+let slateState = null;
+async function loadSlate() {
+  try { slateState = await api('/api/slate'); } catch (_) { slateState = null; }
+  renderSlate();
+}
+function renderSlate() {
+  const sel = $('#slateMode');
+  if (!slateState) { sel.innerHTML = ''; $('#slateHint').textContent = t('status.fail'); return; }
+  sel.innerHTML = slateState.modes.map((m) =>
+    `<option value="${m}"${m === slateState.mode ? ' selected' : ''}${m !== 'off' && !slateState.available ? ' disabled' : ''}>${esc(t('slate.' + m))}</option>`).join('');
+  $('#slateHint').textContent = !slateState.available ? t('slate.noPillow') : (slateState.mode === 'full' ? t('slate.fullNote') : '');
+  $('#mode').disabled = slateState.mode === 'full';   // "immer" kodiert ohnehin neu: der Wiedergabemodus passt sich an
+}
+$('#slateMode').addEventListener('change', async (e) => {
+  try { slateState = await api('/api/slate', { mode: e.target.value }); say(t('slate.saved')); } catch (err) { say(err.message, true); }
+  renderSlate();
+});
+
+/* ---------- Einstellungen: Netzwerke ---------- */
+// Pro Netzwerk dieses PCs: darf man darüber die Oberfläche und die Streams erreichen? Ändern geht nur an diesem PC.
+let networks = null;
+async function loadNetworks() {
+  try { networks = await api('/api/networks'); } catch (_) { networks = null; }
+  renderNetworks();
+}
+function renderNetworks() {
+  const box = $('#networkRows');
+  if (!networks) { box.textContent = t('status.fail'); return; }
+  box.innerHTML = networks.networks.map((n) => {
+    const kind = n.kind === 'linklocal' ? t('addr.linklocal') : t('addr.' + n.kind);
+    const dis = n.locked || !networks.this_pc ? ' disabled' : '';
+    return `<label class="nrow${n.allowed ? '' : ' blocked'}"><input type="checkbox" data-net="${esc(n.id)}"${n.allowed ? ' checked' : ''}${dis}>` +
+      `<span class="nname"><span class="nline"><b>${esc(n.iface)}</b>${n.current ? `<em class="here">${esc(t('net.here'))}</em>` : ''}</span>` +
+      `<small>${esc(n.ip)} · ${esc(n.id)} · ${esc(kind)}${n.locked ? ' · ' + esc(t('net.locked')) : ''}</small></span></label>`;
+  }).join('');
+  $('#networkHint').textContent = networks.this_pc ? '' : t('net.pcOnly');
+}
+$('#networkRows').addEventListener('change', async (e) => {
+  const id = e.target.dataset && e.target.dataset.net;
+  if (!id) return;
+  try {
+    networks = await api('/api/networks', { id, allowed: e.target.checked });
+    say(t(e.target.checked ? 'net.savedOn' : 'net.savedOff'));
+  } catch (err) { say(err.message, true); await loadNetworks(); return; }
+  renderNetworks();
+});
+
+/* ---------- Einstellungen: Adresse für Plex ---------- */
+// Mit dieser Adresse stehen die Senderlogos im Programmführer. Die TV-Box muss sie erreichen können.
+let plexAddr = null;
+async function loadPlexAddr() {
+  try { plexAddr = await api('/api/plex-address'); } catch (_) { plexAddr = null; }
+  renderPlexAddr();
+}
+function renderPlexAddr() {
+  const sel = $('#plexAddr');
+  if (!plexAddr) { sel.innerHTML = ''; $('#plexAddrHint').textContent = t('status.fail'); return; }
+  const kind = (k) => (k === 'linklocal' ? t('addr.linklocal') : t('addr.' + k));
+  sel.innerHTML = `<option value="">${esc(t('pa.auto'))}</option>` + plexAddr.options.map((o) =>
+    `<option value="${esc(o.ip)}">${esc(o.ip)} · ${esc(o.iface)} · ${esc(kind(o.kind))}</option>`).join('');
+  sel.value = plexAddr.selected;
+  const ls = $('#plexLogos');
+  ls.innerHTML = ['original', 'reat'].map((m) => `<option value="${m}">${esc(t('pa.logos.' + m))}</option>`).join('');
+  ls.value = plexAddr.logos;
+  ls.disabled = !plexAddr.this_pc;
+  sel.disabled = !plexAddr.this_pc;
+  $('#plexAddrHint').textContent = plexAddr.this_pc ? t('pa.now', { addr: plexAddr.effective }) : t('net.pcOnly');
+}
+$('#plexAddr').addEventListener('change', async (e) => {
+  try { plexAddr = await api('/api/plex-address', { ip: e.target.value }); say(t('pa.saved')); }
+  catch (err) { say(err.message, true); await loadPlexAddr(); return; }
+  renderPlexAddr();
+});
+
+$('#plexLogos').addEventListener('change', async (e) => {
+  try { plexAddr = await api('/api/plex-logos', { mode: e.target.value }); say(t('pa.saved')); }
+  catch (err) { say(err.message, true); await loadPlexAddr(); return; }
+  renderPlexAddr();
+});
+
+/* ---------- Einstellungen: TV-Box ---------- */
+let boxList = null;   // letztes Suchergebnis {devices, host, name}
+function renderBoxCard() {
+  const sel = $('#boxSel');
+  const cur = boxList ? { host: boxList.host, name: boxList.name } : { host: lastHost, name: lastBoxName };
+  const devs = boxList ? boxList.devices.slice() : [];
+  if ((cur.host || cur.name) && !devs.some((d) => d.host === cur.host)) devs.unshift({ host: cur.host, name: cur.name || cur.host });
+  sel.innerHTML = `<option value="">${esc(t('bx.none'))}</option>` +
+    devs.map((d) => `<option value="${esc(d.host)}" data-name="${esc(d.name)}">${esc(d.name)} · ${esc(d.host)}</option>`).join('');
+  sel.value = cur.host || '';
+  $('#boxHint').textContent = cur.host || cur.name ? t('bx.current', { name: cur.name || '-', host: cur.host || '-' }) : t('bx.unset');
+}
+let lastHost = '', lastBoxName = '';
+async function loadBoxCard() {
+  try { const h = await api('/api/help'); lastHost = h.cast.host || ''; lastBoxName = h.cast.name || ''; } catch (_) { /* Hilfe zeigt den Fehler */ }
+  renderBoxCard();
+}
+$('#boxScan').onclick = async () => {
+  const btn = $('#boxScan');
+  btn.disabled = true;
+  $('#boxHint').textContent = t('bx.scanning');
+  try {
+    boxList = await api('/api/cast/devices');
+    renderBoxCard();
+    $('#boxHint').textContent = boxList.devices.length ? t('bx.found', { n: boxList.devices.length }) : t('bx.nothing');
+  } catch (e) { $('#boxHint').textContent = e.message; } finally { btn.disabled = false; }
+};
+$('#boxSel').addEventListener('change', async (e) => {
+  const o = e.target.selectedOptions[0];
+  const host = e.target.value, name = host ? (o.dataset.name || '') : '';
+  try {
+    await api('/api/cast/device', { host, name });
+    lastHost = host; lastBoxName = name;
+    if (boxList) { boxList.host = host; boxList.name = name; }
+    say(t('bx.saved'));
+    pollBoxNow();
+  } catch (err) { say(err.message, true); }
+  renderBoxCard();
+});
+
+/* ---------- Einstellungen: Protokolle ---------- */
+let logCfg = null;
+const fmtSize = (n) => `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB`;
+async function loadLogging() {
+  try { logCfg = await api('/api/logging'); } catch (_) { logCfg = null; }
+  renderLogging();
+}
+function renderLogging() {
+  if (!logCfg) { $('#logHint').textContent = t('status.fail'); return; }
+  $('#logLevel').value = logCfg.level;
+  $('#logMax').value = logCfg.max_mb;
+  $('#logFiles').value = logCfg.files;
+  for (const id of ['#logLevel', '#logMax', '#logFiles', '#logFile', '#logShow']) $(id).disabled = !logCfg.this_pc;
+  const total = logCfg.stored.reduce((a, f) => a + f.size, 0);
+  $('#logHint').textContent = (logCfg.this_pc ? t('log.where', { folder: logCfg.folder, size: fmtSize(total) }) : t('net.pcOnly')) +
+    (logCfg.level === 'debug' ? ' ' + t('log.debugNote') : '');
+}
+async function saveLogging() {
+  try {
+    logCfg = await api('/api/logging', { level: $('#logLevel').value, max_mb: Number($('#logMax').value), files: Number($('#logFiles').value) });
+    say(t('log.saved'));
+  } catch (err) { say(err.message, true); await loadLogging(); return; }
+  renderLogging();
+}
+['#logLevel', '#logMax', '#logFiles'].forEach((id) => $(id).addEventListener('change', saveLogging));
+$('#logShow').onclick = async () => {
+  const box = $('#logText');
+  try {
+    const r = await api(`/api/logging/tail?file=${$('#logFile').value}&lines=300`);
+    box.textContent = r.text || t('log.empty');
+    box.hidden = false;
+    box.scrollTop = box.scrollHeight;
+  } catch (err) { say(err.message, true); }
+};
+
+/* ---------- Einstellungen: Windows-Autostart ---------- */
+let autostart = null;
+async function loadAutostart() {
+  try { autostart = await api('/api/autostart'); } catch (e) { autostart = { supported: true, error: e.message }; }
+  renderAutostart();
+}
+function renderAutostart() {
+  const a = autostart;
+  $('#autostartCard').hidden = !a || a.supported === false;
+  if (!a || a.supported === false) return;
+  const on = !!a.enabled;
+  $('#autoState').textContent = a.error ? a.error : t(on ? 'auto.on' : (a.exists ? 'auto.off' : 'auto.none'));
+  $('#autoBtn').textContent = t(on ? 'auto.disable' : 'auto.enable');
+  $('#autoBtn').disabled = !!a.error;
+}
+$('#autoBtn').onclick = async () => {
+  $('#autoBtn').disabled = true;
+  try {
+    autostart = await api('/api/autostart', { enabled: !(autostart && autostart.enabled) });
+    say(t(autostart.enabled ? 'auto.savedOn' : 'auto.savedOff'));
+  } catch (e) { say(e.message, true); }
+  renderAutostart();
+  $('#autoBtn').disabled = false;
+};
+
+/* ---------- Einstellungen: Wiedergabe ---------- */
+// Die Felder zeigen die Einstellung des gewählten Senders (ohne Auswahl den Standard). "Nur für ..." gilt für diesen Sender.
+function updateScope() {
+  const one = $('#scopeOne');
+  one.disabled = !selected;
+  if (!selected && one.checked) $('#scopeAll').checked = true;
+  $('#scopeOneText').textContent = selected ? t('set.scopeOne', { name: selected.name }) : t('set.scopeOneNone');
+}
+
+/* ---------- Einstellungen: Programmdaten ---------- */
+let epgTimer = 0;
+let epgWasRunning = false;
+async function refreshEpgStatus() {
+  clearTimeout(epgTimer);
+  let running = false;
+  try {
+    const [st, co] = await Promise.all([api('/api/epg/status'), api('/api/epg/countries')]);
+    running = st.running;
+    const age = st.updated ? Math.round((nowSec() - st.updated) / 60) : null;
+    const lines = [running ? t('epgset.loading')
+      : (age == null ? t('epgset.never')
+        : t('epgset.age', { age: age < 90 ? t('dur.min', { n: age }) : t('dur.h', { n: Math.round(age / 60) }), n: st.mapped }))];
+    st.sources.filter((s) => !s.ok).forEach((s) => lines.push(`⚠ ${s.source}: ${serverMsg(s.message)}`));
+    $('#epgstatus').textContent = lines.join('\n');
+    const box = $('#epgcountries');
+    if (!box.dataset.ready || box.dataset.sel !== co.selected.join(',')) {
+      box.dataset.ready = '1';
+      box.dataset.sel = co.selected.join(',');
+      box.innerHTML = co.available.map((a) =>
+        `<label class="chk"><input type="checkbox" value="${esc(a.code)}" ${co.selected.includes(a.code) ? 'checked' : ''}> ${esc(a.code.length === 2 ? countryName(a.code) : a.label)}</label>`).join('');
+    }
+    $('#epgRefresh').disabled = running;
+    if (!running && epgWasRunning) { epgWasRunning = false; tickEpg(); }
+    if (running) epgWasRunning = true;
+  } catch (_) { $('#epgstatus').textContent = t('status.fail'); }
+  epgTimer = setTimeout(refreshEpgStatus, running ? 4000 : 30000);
+}
+
+$('#epgcountries').addEventListener('change', async () => {
+  const codes = [...document.querySelectorAll('#epgcountries input:checked')].map((i) => i.value);
+  try { await api('/api/epg/countries', { countries: codes }); } catch (e) { say(e.message, true); }
+  refreshEpgStatus();
+});
+$('#epgRefresh').onclick = async () => {
+  try { await api('/api/epg/refresh', {}); } catch (e) { say(e.message, true); }
+  refreshEpgStatus();
+};
+
+/* ---------- Gespeicherte Senderlisten ---------- */
+let lists = null;
+async function loadLists() {
+  try { lists = await api('/api/lists'); } catch (_) { lists = null; }
+  renderLists();
+}
+function listAge(sec) {
+  const age = Date.now() / 1000 - sec;
+  return age < 5400 ? t('dur.min', { n: Math.max(1, Math.round(age / 60)) }) : age < 172800 ? t('dur.h', { n: Math.round(age / 3600) }) : t('ls.days', { n: Math.round(age / 86400) });
+}
+function renderLists() {
+  const box = $('#savedLists');
+  if (!lists) { box.textContent = t('status.fail'); return; }
+  const busy = testRunning;
+  box.innerHTML = lists.lists.map((r) => {
+    const on = r.url === lists.active, base = r.url === lists.default;
+    const parts = [r.count != null ? t('pl.info', { n: r.count }) : '', r.updated ? t('ls.updated', { age: listAge(r.updated) }) : '',
+      r.tested ? t('ls.tested', { ok: r.ok, offline: r.offline, age: listAge(r.tested) }) : ''].filter(Boolean).join(' · ');
+    const running = busy && lists.testing === r.url;
+    return `<div class="lrow${on ? ' on' : ''}" data-url="${esc(r.url)}"><div class="lname"><code>${esc(r.url)}</code>${on ? `<em class="here">${esc(t('ls.active'))}</em>` : ''}` +
+      `<small>${esc(running && testState ? t('test.running', testState) : parts)}</small></div><div class="lbtns">` +
+      (on ? '' : `<button class="ghost small" data-do="load" type="button">${esc(t('pl.load'))}</button>`) +
+      `<button class="ghost small" data-do="refresh" type="button">${esc(t('ls.refresh'))}</button>` +
+      (running ? `<button class="ghost small" data-do="stop" type="button">${esc(t('test.stop'))}</button>`
+        : `<button class="ghost small" data-do="test" type="button"${busy ? ' disabled' : ''}>${esc(t('ls.test'))}</button>`) +
+      (on || base ? '' : `<button class="ghost small" data-do="remove" type="button" aria-label="${esc(t('ls.remove'))}" title="${esc(t('ls.remove'))}">✕</button>`) +
+      '</div></div>';
+  }).join('');
+}
+$('#savedLists').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-do]');
+  if (!btn) return;
+  const url = btn.closest('.lrow').dataset.url, what = btn.dataset.do;
+  btn.disabled = true;
+  try {
+    if (what === 'load') {
+      say(t('pl.loading'));
+      await api('/api/playlist', { url });
+      await loadAll();
+      say(t('pl.loaded'));
+    } else if (what === 'refresh') {
+      say(t('pl.loading'));
+      await api('/api/lists/refresh', { url });
+      if (url === lists.active) await loadAll();
+      say(t('pl.loaded'));
+    } else if (what === 'test') {
+      const row = lists.lists.find((r) => r.url === url);
+      if (row.count > 50 && !(await askConfirm({ title: t('dlg.test'), message: t('test.confirm', { n: row.count, dur: fmtDur((row.count * 1.7) / 10) }), ok: t('dlg.testGo') }))) { renderLists(); return; }
+      testSince = 0;
+      await api('/api/lists/test', { url });
+      pollTest();
+    } else if (what === 'stop') {
+      await api('/api/testrun/stop', {});
+      setTimeout(pollTest, 400);
+    } else if (what === 'remove') {
+      await api('/api/lists/remove', { url });
+    }
+  } catch (err) { say(err.message, true); }
+  await loadLists();
+});
+
