@@ -67,6 +67,46 @@ def test_a_little_video_without_sound_stays_on_the_logo():
     assert not m.live
 
 
+def test_a_channel_that_never_sends_sound_starts_silently_after_a_while():
+    t = [0.0]
+    m, v, a = make(lambda: t[0])
+    feed(m, frames=int(FPS))
+    m.tick()
+    t[0] = mx.NO_AUDIO_SECONDS - 0.1
+    m.tick()
+    assert not m.live
+    t[0] = mx.NO_AUDIO_SECONDS
+    a.seek(0), a.truncate()
+    m.tick()
+    assert m.live and frames_of(v)[-1] == frame(0)
+    assert a.getvalue() == bytes(len(a.getvalue())) and a.getvalue()
+
+
+def test_the_wait_for_sound_starts_when_the_pictures_are_ready():
+    t = [0.0]
+    m, v, a = make(lambda: t[0])
+    t[0] = mx.NO_AUDIO_SECONDS * 2
+    m.tick()
+    feed(m, frames=int(FPS))
+    m.tick()
+    assert not m.live
+
+
+def test_sound_that_starts_late_joins_at_its_frame():
+    t = [0.0]
+    m, v, a = make(lambda: t[0])
+    feed(m, frames=int(FPS) * 2)
+    m.tick()
+    t[0] = mx.NO_AUDIO_SECONDS
+    for _ in range(5):
+        m.tick()
+    assert m.live and m.v_out == 5
+    m.push_audio(samples(mx.RATE * mx.SAMPLE_BYTES))                             # der Decoder füllt ab Position 0 auf
+    a.seek(0), a.truncate()
+    m.tick()
+    assert first_sample(a, 0) == 5 * mx.RATE // 25 + 1
+
+
 def test_the_logo_comes_back_when_the_source_runs_dry_and_the_sound_is_dropped():
     m, v, a = make()
     feed(m, frames=int(FPS), audio_seconds=1.0)

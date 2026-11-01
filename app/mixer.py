@@ -33,6 +33,7 @@ RATE = 48000
 SAMPLE_BYTES = 4                  # s16le, 2 Kanäle
 FILL_SECONDS = 1.0                # so viel Sender im Puffer, bevor vom Logo umgeschaltet wird
 AUDIO_SECONDS = 0.4               # und so viel Ton
+NO_AUDIO_SECONDS = 5.0            # so lange wartet ein voller Bildpuffer auf Ton, dann läuft der Sender mit Stille (Quelle ohne Ton)
 MAX_VIDEO_BYTES = 150_000_000     # größer wird der Bildpuffer nicht (dann staut sich der Decoder)
 MAX_AUDIO_SECONDS = 12            # mehr als der Bildpuffer fasst: Ton wartet dort auf sein Bild
 GIVE_UP = 600.0                   # so lange gar kein Bild von der Quelle (trotz Neustarts): Pipeline beenden
@@ -66,6 +67,7 @@ class Mixer:
         self.gen = 0                     # Nummer des aktuellen Quelllaufs: Bilder eines früheren Laufs werden verworfen
         self.last_seen = clock()         # zuletzt kam ein Bild an oder lag eins im Puffer (über alle Läufe: für das Aufgeben)
         self.since = clock()             # der aktuelle Lauf der Quelle begann
+        self.ready_at = None             # seit wann genug Bilder da sind und nur noch der Ton fehlt
 
     # ---- Eingang (aus Lese-Threads)
     def push_video(self, frame: bytes, gen: int | None = None) -> None:
@@ -142,9 +144,15 @@ class Mixer:
             if self.live and not self.vq:                       # Pause der Quelle: Logo (der Ton bleibt, er wartet auf sein Bild)
                 self.live = False
                 self.switches += 1
-            if not self.live and len(self.vq) >= self.fill and len(self.aq) >= AUDIO_SECONDS * RATE * SAMPLE_BYTES:
+            if self.live or len(self.vq) < self.fill:
+                self.ready_at = None
+            elif self.ready_at is None:
+                self.ready_at = self.clock()
+            if self.ready_at is not None and (len(self.aq) >= AUDIO_SECONDS * RATE * SAMPLE_BYTES
+                                              or self.clock() - self.ready_at >= NO_AUDIO_SECONDS):
                 self.live = True
                 self.switches += 1
+                self.ready_at = None
             if self.live:
                 frame = self.vq.popleft()
                 chunk = self._audio_for_frame(need)
