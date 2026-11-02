@@ -7,14 +7,14 @@
 **Your self-hosted IPTV hub for Windows.**<br>
 Browse M3U channel lists, watch in the browser, cast to your TV, and use it all as a live TV tuner in Plex.
 
-![Version](https://img.shields.io/badge/version-1.01-19e3c2?style=flat-square)
+![Version](https://img.shields.io/badge/version-1.02-19e3c2?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078d4?style=flat-square)
 ![Python](https://img.shields.io/badge/python-3.10%2B-3776ab?style=flat-square&logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)
 ![ffmpeg](https://img.shields.io/badge/ffmpeg-007808?style=flat-square&logo=ffmpeg&logoColor=white)
 [![License](https://img.shields.io/badge/license-MIT%20with%20attribution-ff2d55?style=flat-square)](LICENSE)
 
-[Features](#features) · [Quick start](#quick-start) · [Plex](#plex-live-tv) · [Configuration](#configuration) · [How it works](#how-it-works) · [Development](#development)
+[Features](#features) · [Quick start](#quick-start) · [Plex](#plex-live-tv) · [Own list](#your-own-channel-list) · [Guide plugins](#guide-plugins) · [Link plugins](#link-plugins) · [Configuration](#configuration) · [How it works](#how-it-works) · [Development](#development)
 
 <img src="docs/screenshot.png" alt="The Reat TV channel list" width="860">
 
@@ -27,7 +27,7 @@ Browse M3U channel lists, watch in the browser, cast to your TV, and use it all 
 | 📺 **Watch anywhere** | Play channels in any browser on your network, with a dedicated phone layout. |
 | 📡 **Cast to your TV** | Send streams to any Google Cast device, such as Chromecast or an Android TV box. |
 | 🎬 **Plex Live TV** | Reat TV appears as a network tuner. Your favorites become Plex channels with a guide. |
-| 🗓️ **Program guide** | EPG data from Pluto TV and epgshare01, refreshed daily and matched to your channels. |
+| 🗓️ **Program guide** | EPG data from Pluto TV, epgshare01 and your own JSON or Python plugins, refreshed daily. |
 | 🩺 **Stream tests** | Test whole lists quickly, hide offline channels, and save your own filters. |
 | 📋 **Saved lists** | Every playlist URL is kept, so you can reload, refresh or test it with one click. |
 | 🖼️ **Seamless transition picture** | A logo bridges slow sources and stalls instead of a frozen player or an error. |
@@ -90,6 +90,81 @@ Reat TV acts as a virtual network tuner using the HDHomeRun protocol. Your favor
 - Wikimedia asks programs for contact details. Set `IPTV_LOGO_CONTACT`, otherwise affected channels get a tile with their name.
 
 </details>
+
+## Your own channel list
+
+Create a text file in UTF-8 and enter its full path, for example `C:\TV\my-list.m3u`, in **Settings, Sources**, where you would otherwise enter a playlist URL. It is saved like any other list, and **Refresh** reads your changes. Files can only be loaded on the PC running Reat TV, not from other devices.
+
+```text
+#EXTM3U
+#EXTINF:-1 tvg-id="srf1.ch" tvg-logo="https://example.com/srf1.png" group-title="Switzerland",SRF 1
+https://example.com/srf1/index.m3u8
+
+#EXTINF:-1 group-title="Other",My channel
+#EXTVLCOPT:http-user-agent=Mozilla/5.0
+#EXTVLCOPT:http-referrer=https://example.com/
+https://example.com/stream.m3u8
+```
+
+Each channel is an `#EXTINF` line with its name after the last comma, followed by the stream address. All attributes are optional: `tvg-id` sets the country and the guide match, `tvg-logo` the logo, `group-title` the category. The `#EXTVLCOPT` lines are for sources that require them.
+
+## Guide plugins
+
+Every guide source is a plugin: Pluto TV and epgshare01 are built in, your own live in `data/plugins`. Under **Settings, Sources, Guide data** you switch them on and sort them. See [docs/plugins](docs/plugins) for working examples.
+
+Sources run from top to bottom, and each one only gets the channels for which the sources above have less than 12 hours of programmes. The source with the most programmes keeps a channel if none reaches 12 hours. If a plugin fails, its old data stays while it still lasts, and the next source continues.
+
+**JSON plugin:** for any source that already offers XMLTV.
+
+```json
+{ "name": "My TV", "url": "https://example.com/tv.xml.gz", "match": "auto" }
+```
+
+`match` is `auto` (first `tvg-id`, then name), `tvg-id` or `name`.
+
+**Python plugin:** for everything else. Set `NAME` and write `fetch(ctx)`.
+
+```python
+NAME = "My TV"
+
+def fetch(ctx):
+    data = ctx.get_json("https://api.example.com/tv")
+    for show in data["shows"]:
+        yield ctx.programme(channel=show["channel"], title=show["title"], start=show["from"], stop=show["to"])
+```
+
+| `ctx` | Purpose |
+|---|---|
+| `ctx.channels` | The channels still without data, with `id`, `name`, `tvg_id`, `url`, `country`, `group` |
+| `ctx.start`, `ctx.stop` | The time window in seconds since 1970 |
+| `ctx.get_text(url, headers)`, `ctx.get_json(url, headers)` | Fetch a page |
+| `ctx.programme(channel, title, start, stop, desc, category)` | One programme. `channel` is our id, the `tvg-id` or the name. Times are seconds, ISO text or `datetime`. `stop` is optional |
+
+A plugin runs in its own process and is stopped after 2 minutes or 80 MB of output, so it cannot block the app. Files starting with `_` are ignored.
+
+> [!WARNING]
+> A Python plugin runs with your full user rights. New plugins start switched off, and only this PC can switch one on. Only use plugins you trust.
+
+## Link plugins
+
+Some sources you are allowed to use hand out stream addresses that expire. A plugin can renew them in your local list. Add two attributes to the channel:
+
+```text
+#EXTINF:-1 rktv-plugin="my_source" rktv-origin="https://api.example.com/channels/1",My channel
+https://cdn.example.com/stream.m3u8
+```
+
+`rktv-plugin` is the name of a Python file in `data/plugins`, `rktv-origin` is passed to it as `ctx.channel.origin`. Switch the plugin on under **Settings, Sources, Guide data**, then write `stream_url(ctx)`:
+
+```python
+def stream_url(ctx):
+    data = ctx.get_json(ctx.channel.origin)
+    return {"url": data["stream_url"], "expires": data["expires_at"]}
+```
+
+Return an address, or a dict with `url` and `expires` in seconds since 1970. With `expires`, Reat TV renews 5 minutes before the end and restarts a running browser or TV box stream with the new address. Without it, the address is checked every 30 minutes and a running stream keeps going until its next start. Plex streams keep their address until they are started again.
+
+Only the address line in your file changes, and the channel keeps its favorites and Plex number. Only local lists are updated. Only use this for sources you are allowed to access. A failing plugin keeps the old address and tries again later, see `reat-tv.log`. A channel gets a new internal id once when you add these attributes, so favorite it again.
 
 ## Configuration
 

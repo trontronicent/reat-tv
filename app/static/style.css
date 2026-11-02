@@ -183,6 +183,9 @@ body:not(.watching) .screen { display: none; }
 .lname { flex: 1 1 260px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .lname code { font: 12px var(--mono); overflow-wrap: anywhere; }
 .lname small { color: var(--mute); font-size: 12px; }
+.lname.epgsrc { flex-direction: row; align-items: flex-start; gap: 10px; }
+.epgsrc input { flex: none; width: auto; margin-top: 3px; }
+.epgsrc span { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 .lname .here { align-self: flex-start; font-style: normal; font-size: 11px; color: var(--cyan); border: 1px solid var(--cyan); border-radius: 2px; padding: 0 5px; }
 .lbtns { display: flex; gap: 6px; flex-wrap: wrap; }
 :root { --chart1: #0fa88f; --chart2: #9d7bea; }

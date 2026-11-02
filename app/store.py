@@ -87,6 +87,19 @@ class Store:
             if changed:
                 self._save()
 
+    def move_favorite(self, old: str, new: str) -> None:
+        """Ein Favorit hat eine neue ID bekommen: Platz, Plex-Nummer und eigener Name ziehen mit um."""
+        with self._lock:
+            favs = self._d["favorites"]
+            if old not in favs or new in favs:
+                return
+            favs[favs.index(old)] = new
+            self._d["fav_meta"].pop(old, None)
+            for table in ("plex_nums", "names"):
+                if old in self._d[table]:
+                    self._d[table][new] = self._d[table].pop(old)
+            self._save()
+
     def set_favorite_order(self, ids: list[str]) -> None:
         """Eigene Reihenfolge setzen. Nicht genannte Favoriten werden hinten angehängt,
         unbekannte oder doppelte IDs ignoriert."""

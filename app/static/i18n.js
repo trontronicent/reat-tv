@@ -8,6 +8,9 @@ const I18N = {};
 const SERVER_MSG = [
   [/^Sender nicht gefunden$/, 'srv.noChannel'],
   [/^Nur http\(s\)(?:-URLs)? erlaubt$/, 'srv.httpOnly'],
+  [/^Nur http\(s\)-Adressen oder der volle Pfad einer \.m3u-Datei$/, 'srv.listSource'],
+  [/^Unbekannte Quelle$/, 'srv.badSource'],
+  [/^Plugin ist fehlerhaft$/, 'srv.badPlugin'],
   [/^Playlist nicht ladbar$/, 'srv.playlistFail'],
   [/^Playlist nicht ladbar \((.*)\)$/, 'srv.playlistFailed'],
   [/^Keine Sender in der Playlist gefunden$/, 'srv.playlistEmpty'],

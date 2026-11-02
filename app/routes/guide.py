@@ -1,11 +1,11 @@
 """Programmdaten (EPG)."""
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.core import Core
 from app.epg import COUNTRIES, LABELS
-from app.schemas import CountriesBody
+from app.schemas import CountriesBody, EpgSourcesBody
 
 
 def build(c: Core) -> APIRouter:
@@ -35,6 +35,35 @@ def build(c: Core) -> APIRouter:
     @router.get("/api/epg/status")
     def epg_status():
         return epg.status()
+
+    def source_rows() -> list[dict]:
+        """Die Quellen mit ihrem Stand. epgshare zählt je Land einzeln, hier wird es zusammengefasst."""
+        status = epg.status()["sources"]
+        rows = epg.catalog(c.epg_prefs())
+        for row in rows:
+            own = [s for s in status if s["source"] == row["id"] or s["source"].startswith(row["id"] + ":")]
+            row["channels"] = sum(s["channels"] for s in own)
+            row["message"] = next((s["message"] for s in own if not s["ok"]), "")
+            row["ok"] = bool(own) and all(s["ok"] for s in own)
+        return rows
+
+    @router.get("/api/epg/sources")
+    def epg_sources():
+        return {"sources": source_rows(), "folder": str(epg.plugin_dir or "")}
+
+    @router.post("/api/epg/sources")
+    def epg_set_sources(body: EpgSourcesBody, request: Request):
+        rows = {r["id"]: r for r in epg.catalog(c.epg_prefs())}
+        if any(sid not in rows for sid in (*body.order, *body.enabled)):
+            raise HTTPException(400, "Unbekannte Quelle")
+        if any(rows[sid]["error"] for sid in body.enabled):
+            raise HTTPException(400, "Plugin ist fehlerhaft")
+        if any(rows[sid]["kind"] == "python" and not rows[sid]["enabled"] for sid in body.enabled):
+            c.require_this_pc(request)                     # eingeschaltet läuft sein Code hier
+        c.store.set_setting("epg_sources", {"order": body.order, "on": {sid: sid in body.enabled for sid in rows}})
+        if not epg.running:
+            c.start_epg_refresh()
+        return epg_sources()
 
     @router.post("/api/epg/refresh", status_code=202)
     def epg_refresh():

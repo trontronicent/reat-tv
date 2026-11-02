@@ -1,0 +1,5 @@
+{
+  "name": "Example XMLTV source",
+  "url": "https://example.com/guide.xml.gz",
+  "match": "auto"
+}

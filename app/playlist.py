@@ -18,6 +18,7 @@ log = logging.getLogger("playlist")
 EXTINF_RE = re.compile(r'^#EXTINF:(?P<head>(?:"[^"]*"|[^",])*),(?P<name>.*)$')
 ATTR_RE = re.compile(r'([\w-]+)="([^"]*)"')
 COUNTRY_RE = re.compile(r"\.([a-z]{2,3})(?:@|$)")
+MAX_FILE_BYTES = 50_000_000       # größer ist keine Senderliste
 NETPLUS_DASH = re.compile(r"^(https://viamotionhsi\.netplus\.ch/live/eds/[^/]+)/browser-dash/([^/?]+)\.mpd$")
 
 
@@ -32,6 +33,8 @@ class Channel:
     user_agent: str = ""
     referrer: str = ""
     tvg_id: str = ""
+    plugin: str = ""                  # rktv-plugin: dieses Plugin erneuert die Adresse
+    origin: str = ""                  # rktv-origin: wo es sie holt
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -82,8 +85,9 @@ def parse_m3u(text: str) -> list[Channel]:
             continue
         elif cur is not None:
             a = cur["attrs"]
+            plugin, origin = a.get("rktv-plugin", "").strip(), a.get("rktv-origin", "").strip()
             channels.append(Channel(
-                id=channel_id(line),
+                id=channel_id(f"{plugin}|{origin}" if plugin and origin else line),      # (eine erneuerte Adresse ist derselbe Sender)
                 name=cur["name"] or line,
                 url=line,
                 logo=a.get("tvg-logo", ""),
@@ -92,6 +96,8 @@ def parse_m3u(text: str) -> list[Channel]:
                 user_agent=cur["ua"],
                 referrer=cur["ref"],
                 tvg_id=a.get("tvg-id", ""),
+                plugin=plugin,
+                origin=origin,
             ))
             cur = None
     return channels
@@ -101,6 +107,19 @@ def _http_fetch(url: str) -> str:
     r = httpx.get(url, timeout=60, follow_redirects=True)
     r.raise_for_status()
     return r.text
+
+
+def is_web(source: str) -> bool:
+    return source.lower().startswith(("http://", "https://"))
+
+
+def read_file(path: str) -> str:
+    """Eine Liste auf diesem PC. utf-8-sig: Der Windows-Editor schreibt oft eine Kennung an den Anfang der Datei."""
+    with open(path, "rb") as f:
+        data = f.read(MAX_FILE_BYTES + 1)
+    if len(data) > MAX_FILE_BYTES:
+        raise ValueError("Playlist file too large")
+    return data.decode("utf-8-sig", errors="replace")
 
 
 class Playlist:
@@ -114,6 +133,9 @@ class Playlist:
         self._by_id: dict[str, Channel] = {}
         self.error: str | None = None
         self._lock = threading.RLock()
+
+    def _read(self, source: str) -> str:
+        return self._fetch(source) if is_web(source) else read_file(source)
 
     def _set(self, channels: list[Channel]) -> None:
         seen: set[str] = set()
@@ -141,7 +163,7 @@ class Playlist:
             if not force and age is not None and age < self.refresh_seconds:
                 return False
             try:
-                text = self._fetch(self.url)
+                text = self._read(self.url)
             except Exception as e:  # Netz/HTTP: alte Liste behalten (der Text von Windows wäre in der Sprache des Systems)
                 self.error = f"Playlist nicht ladbar ({e.__class__.__name__})"
                 log.warning("Playlist %s failed to load: %s", mask(self.url), type(e).__name__)
@@ -158,8 +180,8 @@ class Playlist:
             return True
 
     def peek(self, url: str) -> list[Channel]:
-        """Sender einer anderen Liste, ohne sie zu laden. Wirft bei Netzfehlern."""
-        return parse_m3u(self._fetch(url))
+        """Sender einer anderen Liste, ohne sie zu laden. Wirft bei Netz- und Dateifehlern."""
+        return parse_m3u(self._read(url))
 
     def set_url(self, url: str) -> bool:
         with self._lock:

@@ -225,12 +225,45 @@ function updateScope() {
 
 /* ---------- Einstellungen: Programmdaten ---------- */
 let epgTimer = 0;
+let epgSources = [];
+function renderEpgSources(d) {
+  epgSources = d.sources;
+  $('#epgfolder').textContent = t('epgset.folder', { path: d.folder });
+  $('#epgsources').innerHTML = epgSources.map((s, i) => {
+    const state = s.error ? t('epgset.broken', { why: s.error }) : !s.enabled ? t('epgset.off') : s.message ? t('epgset.failed', { why: s.message }) : t('epgset.count', { n: s.channels });
+    const kind = s.kind === 'built-in' ? t('epgset.builtin') : s.kind === 'python' ? 'Python' : 'JSON';
+    return `<div class="lrow${s.enabled ? ' on' : ''}" data-id="${esc(s.id)}"><label class="lname epgsrc"><input type="checkbox" data-do="on"${s.enabled ? ' checked' : ''}${s.error ? ' disabled' : ''}><span><b>${esc(s.name)}</b><small>${esc(kind)} · ${esc(state)}</small></span></label><div class="lbtns">` +
+      `<button class="ghost small" data-do="up" type="button"${i ? '' : ' disabled'} aria-label="${esc(t('epgset.up'))}" title="${esc(t('epgset.up'))}">↑</button>` +
+      `<button class="ghost small" data-do="down" type="button"${i < epgSources.length - 1 ? '' : ' disabled'} aria-label="${esc(t('epgset.down'))}" title="${esc(t('epgset.down'))}">↓</button></div></div>`;
+  }).join('');
+}
+async function saveEpgSources() {
+  try {
+    renderEpgSources(await api('/api/epg/sources', { order: epgSources.map((s) => s.id), enabled: epgSources.filter((s) => s.enabled).map((s) => s.id) }));
+    refreshEpgStatus();
+  } catch (e) { say(e.message, true); refreshEpgStatus(); }
+}
+$('#epgsources').addEventListener('change', (e) => {
+  const row = e.target.closest('[data-id]');
+  if (!row) return;
+  epgSources.find((s) => s.id === row.dataset.id).enabled = e.target.checked;
+  saveEpgSources();
+});
+$('#epgsources').addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-do]');
+  if (!btn) return;
+  const i = epgSources.findIndex((s) => s.id === btn.closest('[data-id]').dataset.id);
+  const j = i + (btn.dataset.do === 'up' ? -1 : 1);
+  [epgSources[i], epgSources[j]] = [epgSources[j], epgSources[i]];
+  saveEpgSources();
+});
 let epgWasRunning = false;
 async function refreshEpgStatus() {
   clearTimeout(epgTimer);
   let running = false;
   try {
-    const [st, co] = await Promise.all([api('/api/epg/status'), api('/api/epg/countries')]);
+    const [st, co, so] = await Promise.all([api('/api/epg/status'), api('/api/epg/countries'), api('/api/epg/sources')]);
+    renderEpgSources(so);
     running = st.running;
     const age = st.updated ? Math.round((nowSec() - st.updated) / 60) : null;
     const lines = [running ? t('epgset.loading')

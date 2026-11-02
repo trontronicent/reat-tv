@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#07090c">
   <title>Reat TV · IPTV Cast</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%2307090c'/%3E%3Crect x='5' y='8' width='22' height='15' rx='1.5' fill='none' stroke='%2319e3c2' stroke-width='2.5'/%3E%3Cpath d='M12 27h8' stroke='%2319e3c2' stroke-width='2.5'/%3E%3Ccircle cx='16' cy='15.5' r='3' fill='%23ff2d55'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/style.css?v=20261101t">
+  <link rel="stylesheet" href="/static/style.css?v=20261101w">
 </head>
 <body>
 <header class="top">
@@ -199,7 +199,7 @@
       <section data-sub="src" class="hcard">
         <h3 data-i18n="set.pl.title">Playlist</h3>
         <div class="pl">
-          <input id="plurl" placeholder="Andere Playlist-URL (leer = iptv-org)" aria-label="Playlist-URL" data-i18n-attr="placeholder:pl.ph;aria-label:pl.aria">
+          <input id="plurl" placeholder="Andere Playlist-URL oder Datei auf diesem PC (leer = iptv-org)" aria-label="Playlist-URL oder Dateipfad" data-i18n-attr="placeholder:pl.ph;aria-label:pl.aria">
           <button id="plLoad" class="ghost" data-i18n="pl.load">Laden</button>
         </div>
         <span id="plinfo"></span>
@@ -210,6 +210,11 @@
       <section data-sub="src" class="hcard" id="epgset">
         <h3 data-i18n="epgset.summary">Programmdaten</h3>
         <div id="epgstatus" class="mono"></div>
+        <h4 data-i18n="epgset.sources">Quellen</h4>
+        <p class="hnote" data-i18n="epgset.sourcesNote"></p>
+        <div id="epgsources"></div>
+        <p class="hnote" id="epgfolder"></p>
+        <h4 data-i18n="epgset.countries">Länder für epgshare01</h4>
         <div id="epgcountries" class="countries"></div>
         <button id="epgRefresh" class="ghost small" data-i18n="epgset.refresh">Jetzt aktualisieren</button>
       </section>
@@ -353,13 +358,13 @@
 <footer class="banner">made with <span class="heart" aria-label="love" data-i18n-attr="aria-label:banner.love">♥</span> by <b>rkayswiss / Reat Kay</b></footer>
 
 <script src="/static/vendor/hls.min.js"></script>
-<script src="/static/i18n.js?v=20261101t"></script>
-<script src="/static/i18n.de.js?v=20261101t"></script>
-<script src="/static/i18n.en.js?v=20261101t"></script>
-<script src="/static/app.js?v=20261101t"></script>
-<script src="/static/settings.js?v=20261101t"></script>
-<script src="/static/boot.js?v=20261101t"></script>
-<script src="/static/mobile.js?v=20261101t"></script>
-<script src="/static/dashboard.js?v=20261101t"></script>
+<script src="/static/i18n.js?v=20261101w"></script>
+<script src="/static/i18n.de.js?v=20261101w"></script>
+<script src="/static/i18n.en.js?v=20261101w"></script>
+<script src="/static/app.js?v=20261101w"></script>
+<script src="/static/settings.js?v=20261101w"></script>
+<script src="/static/boot.js?v=20261101w"></script>
+<script src="/static/mobile.js?v=20261101w"></script>
+<script src="/static/dashboard.js?v=20261101w"></script>
 </body>
 </html>

@@ -73,7 +73,10 @@ class Core:
         return [c for c in self.store.get_setting("epg_countries", list(DEFAULT_COUNTRIES)) if c in COUNTRIES]
 
     def start_epg_refresh(self) -> None:
-        threading.Thread(target=lambda: self.epg.refresh(self.book.with_kept(), self.selected_countries()), daemon=True).start()
+        threading.Thread(target=lambda: self.epg.refresh(self.book.with_kept(), self.selected_countries(), self.epg_prefs()), daemon=True).start()
+
+    def epg_prefs(self) -> dict:
+        return self.store.get_setting("epg_sources") or {}
 
     def log_config(self) -> dict:
         s = self.settings
@@ -126,7 +129,7 @@ def build_core(settings: Settings, *, client=None, playlist=None, store=None, tr
     return Core(settings=settings, store=store, playlist=playlist, client=client, book=book, planner=planner, transcoder=transcoder, relays=relays,
                 activity=Activity(release),
                 caster=caster or CastController(saved_box.get("host", settings.cast_host), saved_box.get("name", settings.cast_name)),
-                epg=epg or EpgService(EpgDb(settings.data_dir / "epg.sqlite"), settings.data_dir / "epg"),
+                epg=epg or EpgService(EpgDb(settings.data_dir / "epg.sqlite"), settings.data_dir / "epg", plugin_dir=settings.data_dir / "plugins"),
                 ts_stream=ts_stream, autostart=autostart or autostart_mod, net_provider=net_provider or access.networks, probe=probe,
                 batch=BatchTest(client, store.set_checks, probe=probe), meter=meter, numbers=stats.Stats(meter), background=background,
                 dev_id=plex.device_id(str(settings.data_dir.resolve())))

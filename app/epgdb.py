@@ -77,6 +77,12 @@ class EpgDb:
                 c.execute("ROLLBACK")
                 raise
 
+    def coverage(self, source: str, lo: int, hi: int) -> dict[str, int]:
+        """Sekunden in [lo, hi), die eine Quelle je Sender abdeckt."""
+        return dict(self._rows(
+            f"SELECT m.channel_id, SUM(MIN(p.stop, ?) - MAX(p.start, ?)) FROM {JOIN} "
+            "WHERE m.source = ? AND p.stop > ? AND p.start < ? GROUP BY m.channel_id", (hi, lo, source, lo, hi)))
+
     def prune_sources(self, keep: set[str]) -> None:
         marks = ",".join("?" * len(keep))
         with self._lock:

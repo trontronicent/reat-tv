@@ -5,29 +5,34 @@ import asyncio
 import logging
 import shutil
 import time
+from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
 from app import logsetup
 from app.core import Core
-from app.playlist import Channel
+from app.playlist import Channel, is_web
 from app.schemas import FavBody, FilterBody, IdsBody, RenameBody, UrlBody
 
 log = logging.getLogger("reat-tv")
 MAX_LISTS = 50                    # so viele gespeicherte Senderlisten
 MAX_FILTERS = 50                  # so viele eigene Filter
-
-
-def http_url(url: str) -> str:
-    url = url.strip()
-    if not url.lower().startswith(("http://", "https://")):
-        raise HTTPException(400, "Nur http(s)-URLs erlaubt")
-    return url
+LIST_FILES = {".m3u", ".m3u8"}    # nur solche Dateien lassen sich als Liste öffnen
 
 
 def build(c: Core) -> APIRouter:
     router = APIRouter()
     store, playlist, book, settings, batch = c.store, c.playlist, c.book, c.settings, c.batch
+
+    def list_source(text: str, request: Request) -> str:
+        """Eine Adresse oder der volle Pfad einer Datei (nur an diesem PC: Andere Geräte sollen hier keine Dateien öffnen)."""
+        source = text.strip().strip('"')                   # "Als Pfad kopieren" im Explorer setzt Anführungszeichen
+        if is_web(source):
+            return source
+        if not Path(source).is_absolute() or Path(source).suffix.lower() not in LIST_FILES:
+            raise HTTPException(400, "Nur http(s)-Adressen oder der volle Pfad einer .m3u-Datei")
+        c.require_this_pc(request)
+        return source
 
     @router.get("/api/channels")
     def channels():
@@ -93,13 +98,20 @@ def build(c: Core) -> APIRouter:
             raise HTTPException(502, "Keine Sender in der Playlist gefunden")
         return found
 
+    def guide_follows(before: set[str]) -> None:
+        """Programmdaten hängen an der Sender-ID: Neue Sender holen sie sofort, nicht erst beim nächsten Tageslauf."""
+        if {ch.id for ch in playlist.channels} - before and not c.epg.running:
+            c.start_epg_refresh()
+
     @router.post("/api/playlist")
-    def set_playlist(body: UrlBody):
-        url = http_url(body.url.strip() or settings.playlist_url)
+    def set_playlist(body: UrlBody, request: Request):
+        url = list_source(body.url.strip() or settings.playlist_url, request)
+        before = {ch.id for ch in playlist.channels}
         if not playlist.set_url(url):
             raise HTTPException(502, playlist.error or "Playlist nicht ladbar")
         store.set_setting("playlist_url", url)
         book.sync_favorites()
+        guide_follows(before)
         remember_list(url, count=len(playlist.channels), updated=int(time.time()))
         return {"ok": True, "count": len(playlist.channels)}
 
@@ -110,8 +122,8 @@ def build(c: Core) -> APIRouter:
                 "testing": c.list_test_url if batch.running else None}
 
     @router.post("/api/lists/remember")
-    def add_list(body: UrlBody):
-        remember_list(http_url(body.url))
+    def add_list(body: UrlBody, request: Request):
+        remember_list(list_source(body.url, request))
         return get_lists()
 
     @router.post("/api/lists/remove")
@@ -120,13 +132,15 @@ def build(c: Core) -> APIRouter:
         return get_lists()
 
     @router.post("/api/lists/refresh")
-    async def refresh_list(body: UrlBody):
+    async def refresh_list(body: UrlBody, request: Request):
         """Liste neu holen. Die aktive wird ersetzt, von den anderen merken wir nur die Anzahl."""
-        url = http_url(body.url)
+        url = list_source(body.url, request)
         if url == playlist.url:
+            before = {ch.id for ch in playlist.channels}
             if not await asyncio.to_thread(playlist.refresh, True):
                 raise HTTPException(502, playlist.error or "Playlist nicht ladbar")
             book.sync_favorites()
+            guide_follows(before)
             count = len(playlist.channels)
         else:
             count = len(await channels_of(url))
@@ -134,9 +148,9 @@ def build(c: Core) -> APIRouter:
         return get_lists()
 
     @router.post("/api/lists/test", status_code=202)
-    async def test_list(body: UrlBody):
+    async def test_list(body: UrlBody, request: Request):
         """Eine gespeicherte Liste testen, ohne sie zu laden. Das Ergebnis bleibt an der Liste stehen."""
-        url = http_url(body.url)
+        url = list_source(body.url, request)
         if batch.running:
             raise HTTPException(409, "Es läuft bereits ein Test")
         chans = await channels_of(url)

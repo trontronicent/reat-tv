@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app import access, logsetup, sr, stats
 from app.core import Core, build_core
+from app.links import Links
 from app.routes import box, checks, guide, library, preferences, status, streams, tuner
 from config import VERSION, Settings
 
@@ -45,7 +46,17 @@ def start_background(c: Core) -> None:
             c.book.sync_favorites()
 
     async def epg_loop():
-        await asyncio.to_thread(lambda: c.epg.refresh_if_stale(c.book.with_kept(), c.selected_countries()))
+        await asyncio.to_thread(lambda: c.epg.refresh_if_stale(c.book.with_kept(), c.selected_countries(), prefs=c.epg_prefs()))
+
+    def link_renewed(cid: str, restart: bool) -> None:
+        c.book.sync_favorites()
+        if restart:                                        # die alte Adresse läuft ab: Beim nächsten Abruf startet er mit der neuen
+            c.transcoder.stop_channel(cid)
+
+    links = Links(c.playlist, lambda name: c.epg.link_plugin(name, c.epg_prefs()), c.epg.work_dir, link_renewed)
+
+    async def link_loop():
+        await asyncio.to_thread(links.tick, set(c.book.active))
 
     async def check_model():
         if c.planner.sr_test_pending:
@@ -56,6 +67,7 @@ def start_background(c: Core) -> None:
     bg.every(10, reaper, first_pause=True)
     bg.every(600, refresher)
     bg.every(3600, epg_loop)
+    bg.every(60, link_loop)
     bg.spawn(asyncio.to_thread(c.planner.encoders))
     bg.spawn(check_model())
 

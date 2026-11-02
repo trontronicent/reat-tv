@@ -84,5 +84,10 @@ class BoxBody(BaseModel):
     name: str = ""
 
 
+class EpgSourcesBody(BaseModel):
+    order: list[str]
+    enabled: list[str]
+
+
 class CountriesBody(BaseModel):
     countries: list[str]

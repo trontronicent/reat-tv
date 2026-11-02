@@ -52,6 +52,12 @@ class ChannelBook:
         return list(self.playlist.channels) + self.kept()
 
     def sync_favorites(self) -> None:
+        by_url = {c.url: c.id for c in self.playlist.channels}
+        for cid in self.store.favorites():                 # gleiche Adresse, neue ID (rktv-plugin kam dazu)
+            meta = self.store.favorite_channel(cid) or {}
+            new = by_url.get(meta.get("url"))
+            if new and new != cid:
+                self.store.move_favorite(cid, new)
         favs = set(self.store.favorites())
         self.store.sync_favorites({c.id: c.as_dict() for c in self.playlist.channels if c.id in favs})
 
