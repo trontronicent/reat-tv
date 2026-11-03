@@ -1,11 +1,12 @@
-"""Eigene Quellen für Programmdaten: JSON- und Python-Plugins im Ordner `data/plugins`.
+"""Custom sources for programme data: JSON and Python plugins in the `data/plugins` folder.
 
-Ein JSON-Plugin nennt nur eine XMLTV-Adresse. Ein Python-Plugin läuft in einem eigenen Prozess (`epgrunner.py`), dabei wird
-es hier nie importiert: Ein Plugin läuft erst, wenn es eingeschaltet ist.
+A JSON plugin just names an XMLTV address. A Python plugin runs in its own process (`epgrunner.py`), and is never
+imported here: a plugin only runs once it's enabled.
 """
 from __future__ import annotations
 
 import json
+import logging
 import re
 import subprocess
 import sys
@@ -19,24 +20,28 @@ from app.playlist import Channel, is_web
 from app.xmltv import Programme
 
 RUNNER = Path(__file__).with_name("epgrunner.py")
-TIMEOUT = 120.0                   # so lange darf ein Python-Plugin laufen
-LINK_TIMEOUT = 30.0               # beim Erneuern einer Adresse weniger
-MAX_OUTPUT = 80 * 1024 * 1024     # so viele Bytes Sendungen nehmen wir an
+TIMEOUT = 120.0                   # how long a Python plugin may run
+LINK_TIMEOUT = 30.0               # less when renewing an address
+MAX_OUTPUT = 80 * 1024 * 1024     # this many bytes of programmes we accept
 MATCHES = ("auto", "tvg-id", "name")
 NAME_RE = re.compile(r"""^NAME\s*=\s*["'](.+?)["']\s*(?:#.*)?$""", re.M)
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+LOG_MARK = "@@reat-log@@"         # as in epgrunner.py
+LOG_LEVELS = {"debug": logging.DEBUG, "info": logging.INFO, "warning": logging.WARNING, "error": logging.ERROR}
+MAX_LOG_LINES = 500               # this many lines of a run go into the log
+plog = logging.getLogger("plugin")
 
 
 @dataclass(frozen=True)
 class Plugin:
     id: str
     name: str
-    kind: str                     # "json" oder "python"
+    kind: str                     # "json" or "python"
     path: Path
     url: str = ""
     match: str = "auto"
-    error: str = ""               # was an der Datei nicht stimmt (sie bleibt dann aus)
-    links: bool = False           # hat `stream_url`, kann also Adressen erneuern
+    error: str = ""               # what's wrong with the file (it then stays off)
+    links: bool = False           # has `stream_url`, so can renew addresses
 
 
 def _read_json(path: Path, pid: str) -> Plugin:
@@ -62,7 +67,7 @@ def _read_python(path: Path, pid: str) -> Plugin:
 
 
 def discover(folder: Path | None) -> list[Plugin]:
-    """Alle Plugins im Ordner, nach Dateiname. Dateien mit _ am Anfang zählen nicht (Hilfsdateien, Vorlagen)."""
+    """All plugins in the folder, by filename. Files starting with _ don't count (helper files, templates)."""
     if folder is None or not folder.is_dir():
         return []
     readers = {".json": _read_json, ".py": _read_python}
@@ -75,12 +80,25 @@ def _row(c: Channel) -> dict:
 
 
 def _problem(stderr: str) -> str:
-    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+    lines = [line.strip() for line in stderr.splitlines() if line.strip() and not line.startswith(LOG_MARK)]
     return lines[-1][:200] if lines else "Plugin failed"
 
 
+def relay_log(plugin: Plugin, stderr: str) -> None:
+    """The entries from `ctx.log` into the log: `[plugin-name] text` at the level the plugin chose.
+    Anything else on stderr (print, traceback) gets added as debug."""
+    name = plugin.path.stem
+    for line in stderr.splitlines()[-MAX_LOG_LINES:]:
+        if line.startswith(LOG_MARK):
+            _, _, rest = line.partition(" ")
+            level, _, text = rest.partition(" ")
+            plog.log(LOG_LEVELS.get(level, logging.INFO), "[%s] %s", name, text[:2000])
+        elif line.strip():
+            plog.debug("[%s] %s", name, line.strip()[:2000])
+
+
 def _kill_tree(proc: subprocess.Popen) -> None:
-    """Mit Kindern: Das Python der venv startet das eigentliche Python als Kindprozess."""
+    """With children: the venv's Python starts the actual Python as a child process."""
     try:
         family = [*psutil.Process(proc.pid).children(recursive=True)]
     except psutil.Error:
@@ -97,12 +115,12 @@ def _kill_tree(proc: subprocess.Popen) -> None:
 
 def run(plugin: Plugin, channels: list[Channel], lo: int, hi: int, work_dir: Path,
         timeout: float = TIMEOUT, max_output: int = MAX_OUTPUT) -> list[dict]:
-    """Die Sendungen eines Plugins."""
+    """The programmes of a plugin."""
     return _execute(plugin, {"channels": [_row(c) for c in channels], "start": lo, "stop": hi}, work_dir, timeout, max_output)
 
 
 def resolve(plugin: Plugin, channel: Channel, work_dir: Path, timeout: float = LINK_TIMEOUT) -> tuple[str, int | None]:
-    """Die aktuelle Adresse eines Senders und wann sie abläuft (falls das Plugin es weiß)."""
+    """The current address of a channel and when it expires (if the plugin knows)."""
     rows = _execute(plugin, {"channel": _row(channel)}, work_dir, timeout, 1024 * 1024)
     answer = rows[0] if rows else None
     if isinstance(answer, str):
@@ -116,7 +134,7 @@ def resolve(plugin: Plugin, channel: Channel, work_dir: Path, timeout: float = L
 
 
 def _execute(plugin: Plugin, task: dict, work_dir: Path, timeout: float, max_output: int) -> list:
-    """Das Plugin ausführen und seine Zeilen lesen. Wirft RuntimeError, wenn es scheitert, hängt oder zu viel liefert."""
+    """Run the plugin and read its lines. Raises RuntimeError if it fails, hangs, or delivers too much."""
     work_dir.mkdir(parents=True, exist_ok=True)
     out, err, job = (work_dir / f"{plugin.path.stem}.{name}" for name in ("jsonl", "err", "job"))
     job.write_text(json.dumps(task), encoding="utf-8")
@@ -134,9 +152,12 @@ def _execute(plugin: Plugin, task: dict, work_dir: Path, timeout: float, max_out
                 failure = f"Plugin delivered more than {max_output // 2**20} MB"
         if failure:
             _kill_tree(proc)
+        stderr_text = err.read_text(encoding="utf-8", errors="replace")
+        relay_log(plugin, stderr_text)
+        if failure:
             raise RuntimeError(failure)
         if proc.returncode != 0:
-            raise RuntimeError(_problem(err.read_text(encoding="utf-8", errors="replace")))
+            raise RuntimeError(_problem(stderr_text))
         if not out.exists():
             return []
         with open(out, encoding="utf-8") as f:
@@ -147,7 +168,7 @@ def _execute(plugin: Plugin, task: dict, work_dir: Path, timeout: float, max_out
 
 
 def programmes(rows: list[dict], lo: int, hi: int) -> list[Programme]:
-    """Die Sendungen im Fenster; `channel` ist noch die Angabe des Plugins (die Zuordnung kommt danach)."""
+    """The programmes within the window; `channel` is still the plugin's own value (matching happens afterward)."""
     out = []
     for r in rows:
         start, stop = r["start"], r["stop"]

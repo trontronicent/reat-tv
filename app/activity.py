@@ -1,29 +1,29 @@
-"""Was läuft gerade wo: Browser-Fenster, Plex-Tuner, TV-Box. Daraus folgt, wann Jobs eines Senders enden dürfen."""
+"""What's currently running where: browser windows, Plex tuner, TV box. This determines when a channel's jobs may end."""
 from __future__ import annotations
 
 import time
 from collections import Counter
 
-VIEWER_TTL = 30       # Sekunden ohne Lebenszeichen, dann gilt ein Browser-Fenster nicht mehr als zuschauend
+VIEWER_TTL = 30       # seconds without a heartbeat before a browser window no longer counts as watching
 MAX_VIEWERS = 200
 
 
 class Activity:
     def __init__(self, release):
-        self.release = release                               # release(cid): beendet die Jobs eines Senders
-        self.viewers: dict[str, tuple[str, float]] = {}      # Browser-Fenster: Client -> (Sender-Id, letztes Lebenszeichen)
-        self.plex_playing: dict[int, str] = {}               # laufende Plex-Streams: Stream -> Sender-Id
-        self.plex_piped: dict[int, str] = {}                 # davon über die Pipeline
+        self.release = release                               # release(cid): ends a channel's jobs
+        self.viewers: dict[str, tuple[str, float]] = {}      # browser windows: client -> (channel id, last heartbeat)
+        self.plex_playing: dict[int, str] = {}               # running Plex streams: stream -> channel id
+        self.plex_piped: dict[int, str] = {}                 # of those, via the pipeline
         self.tuners_busy = 0
-        self.box: str | None = None                          # Sender, der zuletzt an die TV-Box geschickt wurde
-        self.requested: dict[str, float] = {}                # Sender -> letzter Abruf der Playlist (für die Übersicht)
+        self.box: str | None = None                          # channel most recently sent to the TV box
+        self.requested: dict[str, float] = {}                # channel -> last playlist fetch (for the overview)
 
     def plex_streams(self) -> dict[str, int]:
-        """Wie viele Plex-Streams laufen je Sender (Plex kann denselben Sender mehrfach abrufen)."""
+        """How many Plex streams are running per channel (Plex can fetch the same channel multiple times)."""
         return dict(Counter(self.plex_playing.values()))
 
     def browser_streams(self) -> dict[str, int]:
-        """Wie viele Browser-Fenster schauen je Sender zu (jedes meldet sich regelmäßig)."""
+        """How many browser windows are watching per channel (each one checks in regularly)."""
         now = time.monotonic()
         for client in [k for k, (_, seen) in self.viewers.items() if now - seen > VIEWER_TTL]:
             del self.viewers[client]
@@ -36,19 +36,19 @@ class Activity:
         return cid in self.browser_streams() or cid in self.plex_streams() or self.box == cid
 
     def release_if_unused(self, cid: str | None) -> None:
-        """Wechselt ein Fenster den Sender und sonst nutzt ihn niemand, enden seine Jobs sofort (statt erst nach dem Leerlauf):
-        sonst liefen beim Durchschalten alle Sender mit ihren ffmpeg-Prozessen und Hochrechnungen weiter."""
+        """If a window switches channels and nobody else is using it, its jobs end right away (instead of only after
+        going idle): otherwise, flipping through channels would leave every channel's ffmpeg processes and upscaling running."""
         if not cid or self.in_use(cid):
             return
         self.release(cid)
         self.requested.pop(cid, None)
 
     def report_viewing(self, client: str, cid: str | None) -> None:
-        """Ein Browser-Fenster meldet, welchen Sender es gerade abspielt (None: nichts)."""
+        """A browser window reports which channel it's currently playing (None: nothing)."""
         old = self.viewers.get(client, (None,))[0]
         if cid:
             if len(self.viewers) >= MAX_VIEWERS and client not in self.viewers:
-                self.browser_streams()                       # alte Einträge zuerst verwerfen
+                self.browser_streams()                       # drop stale entries first
             if len(self.viewers) < MAX_VIEWERS or client in self.viewers:
                 self.viewers[client] = (cid, time.monotonic())
         else:

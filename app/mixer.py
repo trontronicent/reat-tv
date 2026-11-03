@@ -1,21 +1,21 @@
-"""Mischpult der Pipeline: gleichmäßiger Takt, Logo, solange der Sender nicht stabil kommt.
+"""Pipeline mixer: steady clock, slate while the channel isn't coming in stably.
 
-Bild und Ton bleiben über ihre Position gekoppelt: Bild k gehört zum Ton ab Sample k * RATE / fps des laufenden Quelllaufs
-(der Decoder beginnt beide bei 0 und füllt Lücken im Ton auf). Der Ton wird also nicht einfach der Reihe nach ausgegeben.
+Video and audio stay coupled by position: frame k belongs to audio starting at sample k * RATE / fps of the current
+source run (the decoder starts both at 0 and fills gaps in the audio). So audio is not simply output in sequence.
 
-Eigenständiges Skript (nur Standardbibliothek). Es steht zwischen dem Decoder und dem Encoder und startet den Decoder
-(bei "Hochwertig" mit dem Modell dahinter) selbst:
+Standalone script (standard library only). It sits between the decoder and the encoder and starts the decoder itself
+(with the model behind it, for "High quality"):
 
-    Decoder --rohe yuv420p-Bilder--> Pipe     ┐                    ┌--> stdout --rohe Bilder--> Encoder
-    Decoder --s16le-Ton, TCP--> Anschluss     ┘   Mischpult (Takt) ┴--> TCP --s16le-Ton------> Encoder
+    Decoder --raw yuv420p frames--> pipe      ┐                    ┌--> stdout --raw frames--> Encoder
+    Decoder --s16le audio, TCP--> socket       ┘   Mixer (clock)    ┴--> TCP --s16le audio------> Encoder
 
-Es gibt Bilder und Ton in Echtzeit aus, ein Bild und der dazugehörige Ton je Takt. Liegt vom Sender genug im Puffer,
-kommt der Sender; läuft der Puffer leer (Pause der Quelle), läuft das Logo mit Stille, bis wieder genug da ist.
-Dem Encoder bleibt das Format immer gleich, der Wechsel ist darum nahtlos.
+Outputs video and audio in real time, one frame and its matching audio per tick. If enough of the channel is
+buffered, the channel plays; if the buffer runs dry (source paused), the slate runs with silence until enough is
+there again. The format towards the encoder never changes, so the switch is seamless.
 
-Hängt die Quelle (etwa ein CDN, das mitten im Strom nicht mehr antwortet, ohne die Verbindung zu schließen) oder endet
-der Decoder, startet das Mischpult ihn neu, mit wachsender Pause. Encoder und damit der Strom zum Zuschauer laufen dabei
-unverändert weiter: er sieht in der Zwischenzeit nur das Logo.
+If the source hangs (e.g. a CDN that stops responding mid-stream without closing the connection) or the decoder
+exits, the mixer restarts it, with a growing pause. The encoder, and thus the stream to the viewer, keeps running
+unchanged throughout: in the meantime they just see the slate.
 """
 from __future__ import annotations
 
@@ -30,19 +30,19 @@ from collections import deque
 from pathlib import Path
 
 RATE = 48000
-SAMPLE_BYTES = 4                  # s16le, 2 Kanäle
-FILL_SECONDS = 1.0                # so viel Sender im Puffer, bevor vom Logo umgeschaltet wird
-AUDIO_SECONDS = 0.4               # und so viel Ton
-NO_AUDIO_SECONDS = 5.0            # so lange wartet ein voller Bildpuffer auf Ton, dann läuft der Sender mit Stille (Quelle ohne Ton)
-MAX_VIDEO_BYTES = 150_000_000     # größer wird der Bildpuffer nicht (dann staut sich der Decoder)
-MAX_AUDIO_SECONDS = 12            # mehr als der Bildpuffer fasst: Ton wartet dort auf sein Bild
-GIVE_UP = 600.0                   # so lange gar kein Bild von der Quelle (trotz Neustarts): Pipeline beenden
+SAMPLE_BYTES = 4                  # s16le, 2 channels
+FILL_SECONDS = 1.0                # this much channel buffered before switching away from the slate
+AUDIO_SECONDS = 0.4               # and this much audio
+NO_AUDIO_SECONDS = 5.0            # a full video buffer waits this long for audio, then the channel plays with silence (source has no audio)
+MAX_VIDEO_BYTES = 150_000_000     # the video buffer never grows beyond this (otherwise the decoder backs up)
+MAX_AUDIO_SECONDS = 12            # more than the video buffer holds: audio waits there for its frame
+GIVE_UP = 600.0                   # this long with no frame at all from the source (despite restarts): end the pipeline
 
-STALL_SECONDS = 15.0              # ein laufender Decoder liefert so lange kein Bild: hängt, neu starten
-FIRST_FRAME_SECONDS = 45.0        # bis zum ersten Bild nach einem Start (Manifest, Modell laden) mehr Geduld
-HEALTHY_SECONDS = 20.0            # so lange muss ein Lauf Bilder geliefert haben, damit die Pausen wieder klein werden
-BACKOFF = (2.0, 5.0, 10.0, 30.0)  # Pause vor dem n-ten Neustart in Folge
-CHECK = 1.0                       # so oft prüft die Aufsicht
+STALL_SECONDS = 15.0              # a running decoder delivers no frame for this long: it's hung, restart
+FIRST_FRAME_SECONDS = 45.0        # more patience until the first frame after a start (manifest, loading the model)
+HEALTHY_SECONDS = 20.0            # a run must have delivered frames this long for the pauses to shrink again
+BACKOFF = (2.0, 5.0, 10.0, 30.0)  # pause before the nth restart in a row
+CHECK = 1.0                       # how often the supervisor checks
 
 
 class Mixer:
@@ -56,20 +56,20 @@ class Mixer:
         self.max_audio = int(MAX_AUDIO_SECONDS * RATE) * SAMPLE_BYTES
         self.vq: deque[bytes] = deque()
         self.aq = bytearray()
-        self.a_in = 0                    # Ton-Bytes dieses Quelllaufs bisher (aq endet an dieser Position)
-        self.v_out = 0                   # Bilder dieses Quelllaufs bisher ausgegeben
+        self.a_in = 0                    # audio bytes of this source run so far (aq ends at this position)
+        self.v_out = 0                   # frames of this source run output so far
         self.cond = threading.Condition()
         self.live = False
-        self.n = 0                       # bisher ausgegebene Takte
+        self.n = 0                       # ticks output so far
         self.frames_in = 0
-        self.switches = 0                # Wechsel zwischen Logo und Sender (für das Protokoll)
-        self.restarts = 0                # Neustarts der Quelle (für das Protokoll)
-        self.gen = 0                     # Nummer des aktuellen Quelllaufs: Bilder eines früheren Laufs werden verworfen
-        self.last_seen = clock()         # zuletzt kam ein Bild an oder lag eins im Puffer (über alle Läufe: für das Aufgeben)
-        self.since = clock()             # der aktuelle Lauf der Quelle begann
-        self.ready_at = None             # seit wann genug Bilder da sind und nur noch der Ton fehlt
+        self.switches = 0                # switches between slate and channel (for the log)
+        self.restarts = 0                # restarts of the source (for the log)
+        self.gen = 0                     # number of the current source run: frames from an earlier run are discarded
+        self.last_seen = clock()         # last time a frame arrived or one was in the buffer (across all runs: for giving up)
+        self.since = clock()             # the current source run began
+        self.ready_at = None             # since when enough frames are there and only audio is still missing
 
-    # ---- Eingang (aus Lese-Threads)
+    # ---- input (from reader threads)
     def push_video(self, frame: bytes, gen: int | None = None) -> None:
         with self.cond:
             while len(self.vq) >= self.max_frames and gen in (None, self.gen):
@@ -87,23 +87,23 @@ class Mixer:
             self.aq += data
             self.a_in += len(data)
             over = len(self.aq) - self.max_audio
-            if over > 0 and not self.live:                      # beim Logo nie warten: der Decoder hinge am Ton und lieferte keine Bilder mehr
+            if over > 0 and not self.live:                      # never wait on the slate: the decoder would stall on audio and stop delivering frames
                 self._drop_audio(over)
 
     def _drop_audio(self, n: int) -> None:
-        """Ältesten Ton verwerfen, nur ganze Samples: der Rest der TCP-Daten geht sonst um ein Byte versetzt weiter (Rauschen)."""
+        """Drop the oldest audio, whole samples only: otherwise the rest of the TCP data would shift by a byte (noise)."""
         del self.aq[:n - n % SAMPLE_BYTES + (SAMPLE_BYTES if n % SAMPLE_BYTES else 0)]
 
     def clear_audio(self) -> None:
-        """Neue Tonverbindung: Reste der alten würden den Strom um ein halbes Sample verschieben (Rauschen)."""
+        """New audio connection: leftovers from the old one would shift the stream by half a sample (noise)."""
         with self.cond:
             self.aq.clear()
             self.a_in = 0
             self.cond.notify_all()
 
-    # ---- Quelle
+    # ---- source
     def new_source(self) -> int:
-        """Ein neuer Lauf der Quelle beginnt: alles Gepufferte vom alten wird verworfen (es bliebe sonst halb stehen)."""
+        """A new source run begins: everything buffered from the old one is discarded (it would otherwise be left half-played)."""
         with self.cond:
             self.gen += 1
             self.vq.clear()
@@ -114,19 +114,19 @@ class Mixer:
             return self.gen
 
     def stalled(self, limit: float) -> bool:
-        """Liegt nichts mehr im Puffer, und kam seit `limit` Sekunden auch nichts mehr an?"""
+        """Is the buffer empty, and has nothing arrived in the last `limit` seconds either?"""
         with self.cond:
             return not self.vq and self.clock() - max(self.last_seen, self.since) > limit
 
-    # ---- Takt
+    # ---- clock
     def _samples(self) -> int:
         return round(RATE * (self.n + 1) / self.fps) - round(RATE * self.n / self.fps)
 
     def _audio_for_frame(self, need: int) -> bytes:
-        """Der Ton zum aktuellen Bild. Fehlt er ganz oder zum Teil, kommt reine Stille: halb gefüllte Takte klängen knarzend."""
+        """The audio for the current frame. If it's missing in whole or in part, pure silence is used: a half-filled tick would crackle."""
         start = round(RATE * self.v_out / self.fps) * SAMPLE_BYTES
         head = self.a_in - len(self.aq)
-        if head < start:                                        # Ton läuft dem Bild hinterher: was zu alt ist, entfällt
+        if head < start:                                        # audio is lagging behind video: drop what's too old
             self._drop_audio(start - head)
             head = start
         if head - start >= need or len(self.aq) < need:
@@ -136,12 +136,12 @@ class Mixer:
         return chunk
 
     def tick(self) -> bool:
-        """Ein Bild und der passende Ton. False, wenn die Quelle trotz Neustarts lange nichts mehr geliefert hat."""
+        """One frame and its matching audio. False if the source has delivered nothing for a long time despite restarts."""
         need = self._samples() * SAMPLE_BYTES
         with self.cond:
             if self.vq:
-                self.last_seen = self.clock()                   # (ein voller Puffer ist kein Stillstand, auch wenn der Encoder bremst)
-            if self.live and not self.vq:                       # Pause der Quelle: Logo (der Ton bleibt, er wartet auf sein Bild)
+                self.last_seen = self.clock()                   # (a full buffer is not a stall, even if the encoder is throttling)
+            if self.live and not self.vq:                       # source paused: slate (audio stays, it waits for its frame)
                 self.live = False
                 self.switches += 1
             if self.live or len(self.vq) < self.fill:
@@ -162,7 +162,7 @@ class Mixer:
             self.cond.notify_all()
             gone = not self.vq and self.clock() - self.last_seen > GIVE_UP
         if len(chunk) < need:
-            chunk += bytes(need - len(chunk))                   # fehlender Ton: Stille
+            chunk += bytes(need - len(chunk))                   # missing audio: silence
         self.out_video.write(frame)
         self.out_video.flush()
         self.out_audio.sendall(chunk) if hasattr(self.out_audio, "sendall") else self.out_audio.write(chunk)
@@ -181,15 +181,15 @@ def read_exact(stream, n: int) -> bytes | None:
 
 
 class Source:
-    """Hält die Quelle am Laufen: startet sie, liest ihre Bilder und startet sie neu, wenn sie endet oder hängt.
+    """Keeps the source running: starts it, reads its frames, and restarts it if it ends or hangs.
 
-    `spawn()` startet Decoder (und Modell) und liefert ein Objekt mit stdout (die rohen Bilder), poll(), kill(), wait()."""
+    `spawn()` starts the decoder (and model) and returns an object with stdout (the raw frames), poll(), kill(), wait()."""
 
     def __init__(self, mixer: Mixer, spawn, clock=time.monotonic, sleep=time.sleep, log=lambda msg: None):
         self.mixer, self.spawn, self.clock, self.sleep, self.log = mixer, spawn, clock, sleep, log
         self.stop = False
-        self.fails = 0                   # Neustarts in Folge ohne gesunden Lauf
-        self.group = None                # der gerade laufende Decoder (zum Aufräumen beim Beenden)
+        self.fails = 0                   # restarts in a row without a healthy run
+        self.group = None                # the currently running decoder (for cleanup on exit)
 
     def _pump(self, stream, gen: int) -> None:
         try:
@@ -202,13 +202,13 @@ class Source:
             return
 
     def once(self) -> bool:
-        """Ein Lauf der Quelle bis zu Ende oder Stillstand. True, wenn er gesund war (länger Bilder geliefert hat)."""
+        """One run of the source until it ends or stalls. True if it was healthy (delivered frames for long enough)."""
         m = self.mixer
         gen = m.new_source()
-        started, n0, reason = self.clock(), m.frames_in, None            # (vor dem Start: der Lese-Thread liefert gleich)
+        started, n0, reason = self.clock(), m.frames_in, None            # (before the start: the reader thread will deliver right away)
         try:
             group = self.group = self.spawn()
-        except OSError as e:                                    # ffmpeg fehlt oder startet nicht: wie ein beendeter Decoder
+        except OSError as e:                                    # ffmpeg missing or won't start: treat like an exited decoder
             m.restarts += 1
             self.log(f"source: cannot start ({type(e).__name__}), restart {m.restarts}")
             return False
@@ -240,7 +240,7 @@ class Source:
 
 
 class Group:
-    """Decoder, bei Bedarf mit dem Modell dahinter, als ein Ding."""
+    """Decoder, with the model behind it if needed, as one thing."""
 
     def __init__(self, procs: list, stdout):
         self.procs, self.stdout = procs, stdout
@@ -279,7 +279,7 @@ def spawner(decoder: list[str], worker: list[str] | None):
         except BaseException:
             dec.kill()
             raise
-        dec.stdout.close()                                      # das Modell hält sein Ende; hier offen gelassen hielte es die Pipe auf
+        dec.stdout.close()                                      # the model holds its end; leaving it open here would keep the pipe stuck
         return Group([dec, mod], mod.stdout)
     return spawn
 
@@ -297,7 +297,7 @@ def main() -> int:
     w, h = (int(x) for x in args.size.lower().split("x"))
     slate = Path(args.slate).read_bytes()
 
-    try:                                                        # Decoder enden mit dem Mischpult, auch wenn es hart beendet wird
+    try:                                                        # decoders end with the mixer, even if it's killed hard
         sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
         from app import winjob
         winjob.kill_children_on_exit()
@@ -305,7 +305,7 @@ def main() -> int:
         pass
 
     listener = socket.socket()
-    for attempt in range(40):                                   # (die Startprüfung bindet den Anschluss kurz selbst)
+    for attempt in range(40):                                   # (the startup check binds the socket briefly itself)
         try:
             listener.bind(("127.0.0.1", args.audio_in))
             break
@@ -315,7 +315,7 @@ def main() -> int:
             time.sleep(0.05)
     listener.listen(1)
     out_audio = socket.socket()
-    for _ in range(100):                                        # der Encoder lauscht schon; kurz Geduld schadet nicht
+    for _ in range(100):                                        # the encoder is already listening; a little patience doesn't hurt
         try:
             out_audio.connect(("127.0.0.1", args.audio_out))
             break
@@ -326,7 +326,7 @@ def main() -> int:
     mixer = Mixer(w, h, args.fps, slate, sys.stdout.buffer, out_audio)
 
     def audio_reader() -> None:
-        while True:                                             # jeder Neustart des Decoders bringt eine neue Verbindung
+        while True:                                             # every restart of the decoder brings a new connection
             try:
                 conn, _ = listener.accept()
             except OSError:
@@ -354,7 +354,7 @@ def main() -> int:
     try:
         while mixer.tick():
             now = time.monotonic()
-            if now - last_report >= 10:                         # alle 10 s eine Zeile ins Protokoll der Pipeline
+            if now - last_report >= 10:                         # every 10 s, one line into the pipeline log
                 last_report = now
                 print(f"mixer: {'channel' if mixer.live else 'slate'}, buffer {len(mixer.vq)} frames / "
                       f"{len(mixer.aq) / (RATE * SAMPLE_BYTES):.1f} s audio, {mixer.frames_in} frames in, "
@@ -362,10 +362,10 @@ def main() -> int:
             delay = t0 + mixer.n / mixer.fps - time.monotonic()
             if delay > 0:
                 time.sleep(delay)
-            elif delay < -1.0:                                  # lange Verzögerung (Encoder stand): nicht aufholen
+            elif delay < -1.0:                                  # long delay (encoder stalled): don't catch up
                 t0 = time.monotonic() - mixer.n / mixer.fps
     except (BrokenPipeError, ConnectionError, OSError):
-        pass                                                    # der Encoder ist weg
+        pass                                                    # the encoder is gone
     finally:
         source.stop = True
         if source.group is not None:

@@ -28,7 +28,7 @@ class Programme:
 
 
 def parse_xmltv_time(s: str) -> int | None:
-    """XMLTV-Zeit ('20261030040000 +0200') als Unix-Sekunden UTC; ohne Zone gilt UTC."""
+    """XMLTV time ('20261030040000 +0200') as Unix seconds UTC; without a zone UTC applies."""
     m = TIME_RE.match((s or "").strip())
     if not m:
         return None
@@ -56,7 +56,7 @@ def _text(el: ET.Element, tag: str) -> str:
 
 
 def read_channels(path) -> list[EpgChannel]:
-    """Alle <channel>-Elemente. Sendungen werden dabei sofort verworfen (Speicher)."""
+    """All <channel> elements. Programmes are discarded immediately (memory)."""
     out: list[EpgChannel] = []
     with _open(path) as f:
         for _event, el in ET.iterparse(f, events=("end",)):
@@ -70,7 +70,7 @@ def read_channels(path) -> list[EpgChannel]:
 
 
 def read_programmes(path, wanted: set[str], lo: int, hi: int) -> Iterator[Programme]:
-    """Sendungen der Kanäle `wanted`, die das Fenster [lo, hi) berühren. Ende kann None sein."""
+    """Programmes of the channels in `wanted` that touch the window [lo, hi). End can be None."""
     with _open(path) as f:
         for _event, el in ET.iterparse(f, events=("end",)):
             if el.tag != "programme":

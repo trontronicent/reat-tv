@@ -1,7 +1,7 @@
-"""Windows-Autostart über die Aufgabenplanung: eine Aufgabe, die bei der Anmeldung `start.ps1` startet.
+"""Windows autostart via Task Scheduler: a task that launches `start.ps1` at logon.
 
-Die Aufgabe wird erst beim ersten Aktivieren angelegt; danach wird sie nur noch aktiviert oder deaktiviert.
-Abgefragt wird per PowerShell mit JSON-Ausgabe, denn die Meldungen von schtasks sind übersetzt (deutsche Windows-Version).
+The task is only created the first time it's enabled; after that it's just enabled or disabled.
+Queried via PowerShell with JSON output, since schtasks' messages are translated (German Windows version).
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ def supported() -> bool:
 
 
 def _q(text: str) -> str:
-    """Für PowerShell in einfache Anführungszeichen setzen."""
+    """Wrap in single quotes for PowerShell."""
     return "'" + text.replace("'", "''") + "'"
 
 
@@ -60,7 +60,7 @@ def create_script(name: str, root: Path) -> str:
     return (
         "$u = \"$env:USERDOMAIN\\$env:USERNAME\"; "
         f"$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument {_q(args)} -WorkingDirectory {_q(str(root))}; "
-        "$tr = New-ScheduledTaskTrigger -AtLogOn -User $u; $tr.Delay = 'PT20S'; "      # kurz warten, bis Netz und Desktop da sind
+        "$tr = New-ScheduledTaskTrigger -AtLogOn -User $u; $tr.Delay = 'PT20S'; "      # wait briefly until network and desktop are up
         "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable "
         "-ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew; "
         "$p = New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Limited; "
@@ -68,7 +68,7 @@ def create_script(name: str, root: Path) -> str:
 
 
 def set_enabled(enabled: bool, name: str = TASK_NAME, root: Path = ROOT, run=subprocess.run) -> dict:
-    """Aktivieren legt die Aufgabe beim ersten Mal an; Deaktivieren schaltet eine vorhandene nur ab."""
+    """Enabling creates the task the first time; disabling just switches off an existing one."""
     if not supported():
         raise AutostartError("nur unter Windows")
     cur = status(name, run)

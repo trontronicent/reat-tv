@@ -1,8 +1,8 @@
-"""Sender-Logos für den Plex-Tuner: das Logo des Senders mit dem REAT-TV-Logo als Badge unten rechts.
+"""Channel logos for the Plex tuner: the channel's logo with the REAT TV logo as a badge in the bottom right.
 
-Das Badge ist das Logo der Webseite: Zeichen (Fernseher mit rotem Aufnahmepunkt) und Schriftzug "REAT TV" mit
-"IPTV · CAST" darunter, siehe Seitenkopf in index.html und style.css. Pillow wird erst beim Rendern geladen: fehlt
-es, liefert der Tuner die Logos unverändert.
+The badge is the website's logo: the glyph (a TV with a red recording dot) and the "REAT TV" wordmark with
+"IPTV · CAST" underneath, see the page header in index.html and style.css. Pillow is only imported when actually
+rendering: if it's missing, the tuner serves the logos unchanged.
 """
 from __future__ import annotations
 
@@ -11,20 +11,20 @@ import io
 import re
 from urllib.parse import urlsplit
 
-BADGE_VERSION = 2      # bei geänderter Optik hochzählen: alle Logos werden neu erzeugt
+BADGE_VERSION = 2      # bump when the look changes: all logos get regenerated
 USER_AGENT = "ReatTV/1.0 (private home-use IPTV tool; non-commercial)"
 
 
 def user_agent(contact: str = "") -> str:
-    """Ehrliche Kennung für Logo-Downloads: Wikimedia & Co. verbieten Browser-Tarnnamen und verlangen von Programmen
-    eine Kontaktangabe (IPTV_LOGO_CONTACT, z. B. eine E-Mail-Adresse). Ohne sie sperrt Wikimedia die Abrufe."""
+    """Honest identifier for logo downloads: Wikimedia & co. forbid browser-impersonating names and require programs
+    to give a contact (IPTV_LOGO_CONTACT, e.g. an email address). Without it, Wikimedia blocks the requests."""
     contact = contact.strip()
     return USER_AGENT if not contact else USER_AGENT.replace("non-commercial)", f"non-commercial; {contact})")
-WIKI_THUMB_WIDTH = 500  # Wikimedia liefert Vorschaubilder nur in festen Breiten (u. a. 250, 500, 960), 512 gibt Fehler 400
-MAX_SIDE = 512         # größere Logos werden verkleinert
-MIN_SIDE = 256         # kleinere vergrößert, damit das Badge sauber gezeichnet wird
+WIKI_THUMB_WIDTH = 500  # Wikimedia only serves thumbnails at fixed widths (among others 250, 500, 960); 512 gives error 400
+MAX_SIDE = 512         # larger logos get shrunk
+MIN_SIDE = 256         # smaller ones get enlarged, so the badge draws cleanly
 MAX_SOURCE_BYTES = 3 * 1024 * 1024
-TILE = 384             # Ersatzkachel, wenn es kein lesbares Logo gibt
+TILE = 384             # fallback tile when there's no readable logo
 
 CYAN = (25, 227, 194, 255)
 LIVE = (255, 45, 85, 255)
@@ -32,9 +32,9 @@ PLATE = (7, 9, 12, 238)
 EDGE = (42, 56, 74, 255)
 TILE_BG = (13, 17, 22, 255)
 TEXT = (232, 238, 244, 255)
-SUPER = 4              # Überabtastung beim Zeichnen des Badges (glatte Kanten)
+SUPER = 4              # supersampling while drawing the badge (smooth edges)
 TITLE, SUBTITLE = "REAT TV", "IPTV · CAST"
-# Schriften wie auf der Webseite (Bahnschrift fett, Mono); fehlen sie, springt Pillow auf die Standardschrift ein
+# fonts matching the website (Bahnschrift bold, Mono); if missing, Pillow falls back to its default font
 HEAD_FONTS = (r"C:\Windows\Fonts\bahnschrift.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")
 MONO_FONTS = (r"C:\Windows\Fonts\CascadiaMono.ttf", r"C:\Windows\Fonts\consola.ttf",
               "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf")
@@ -49,12 +49,12 @@ def available() -> bool:
 
 
 def logo_key(logo_url: str, name: str) -> str:
-    """Kennung des fertigen Logos: ändert sich, wenn Logo-Adresse, Name oder Badge-Optik wechseln."""
+    """Identifier for the finished logo: changes if the logo address, name, or badge look changes."""
     return hashlib.sha1(f"{BADGE_VERSION}|{logo_url}|{name}".encode()).hexdigest()[:12]
 
 
 def source_url(url: str) -> str:
-    """Wikimedia liefert SVG-Logos auch als fertiges PNG (…/thumb/…/NN px-Name.svg.png): das lesen wir, SVG nicht."""
+    """Wikimedia also serves SVG logos as a ready-made PNG (…/thumb/…/NNpx-Name.svg.png): we read that, not the SVG."""
     u = urlsplit(url)
     if u.netloc.endswith("wikimedia.org") and u.path.lower().endswith(".svg") and "/thumb/" not in u.path:
         parts = u.path.split("/")  # /wikipedia/commons/a/ab/Name.svg
@@ -66,7 +66,7 @@ def source_url(url: str) -> str:
 
 
 def _label(name: str) -> str:
-    """Name für die Ersatzkachel: ohne [Zusätze] und (Klammern), in Großbuchstaben."""
+    """Name for the fallback tile: without [extras] and (parentheses), in uppercase."""
     name = re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", name)
     return " ".join(name.split()).upper() or "TV"
 
@@ -84,7 +84,7 @@ def _wrap(draw, text: str, font, max_w: float) -> list[str]:
 
 
 def _font(files, size: int, variation: str | None = None):
-    """-> (Schrift, ob eine echte Schriftdatei gefunden wurde)"""
+    """-> (font, whether a real font file was found)"""
     from PIL import ImageFont
 
     for path in files:
@@ -95,7 +95,7 @@ def _font(files, size: int, variation: str | None = None):
         if variation:
             try:
                 font.set_variation_by_name(variation)
-            except Exception:  # keine variable Schrift: normaler Schnitt
+            except Exception:  # not a variable font: use the normal weight
                 pass
         return font, True
     return ImageFont.load_default(size=size), False
@@ -112,20 +112,20 @@ def _draw_tracked(draw, x: float, baseline: float, text: str, font, fill, tracki
 
 
 def draw_badge(height: int):
-    """Das REAT-TV-Logo der Webseite auf einer dunklen, abgerundeten Platte: Zeichen links, rechts "REAT TV" und
-    darunter "IPTV · CAST" (gleich breit, wie im Seitenkopf). Höhe `height`, die Breite ergibt sich (rund 3:1)."""
+    """The website's REAT TV logo on a dark, rounded plate: glyph on the left, "REAT TV" on the right and
+    "IPTV · CAST" underneath (same width, as in the page header). Height `height`, the width follows (roughly 3:1)."""
     from PIL import Image, ImageDraw
 
     H = height * SUPER
     pad = round(H * 0.15)
-    B = H - 2 * pad                                   # Höhe von Zeichen und Textblock
+    B = H - 2 * pad                                   # height of the glyph and text block
     ft, real_head = _font(HEAD_FONTS, round(B * 0.60), "Bold")
     fs, _real_mono = _font(MONO_FONTS, round(B * 0.27))
-    stroke = 0 if real_head else max(1, round(B * 0.025))   # Standardschrift ist dünn: fetter zeichnen
+    stroke = 0 if real_head else max(1, round(B * 0.025))   # default font is thin: draw it bolder
     t_track = ft.size * 0.14
     title_w = _tracked(ft, TITLE, t_track)
     base_w = sum(fs.getlength(c) for c in SUBTITLE)
-    s_track = min(max(0.0, (title_w - base_w) / (len(SUBTITLE) - 1)), fs.size * 0.6)   # beide Zeilen gleich breit
+    s_track = min(max(0.0, (title_w - base_w) / (len(SUBTITLE) - 1)), fs.size * 0.6)   # make both lines equal width
     text_w = max(title_w, _tracked(fs, SUBTITLE, s_track))
     cap_t, cap_s = -ft.getbbox("H", anchor="ls")[1], -fs.getbbox("H", anchor="ls")[1]
     gap = B * 0.13
@@ -137,7 +137,7 @@ def draw_badge(height: int):
     d = ImageDraw.Draw(img)
     d.rounded_rectangle((0, 0, W - 1, H - 1), radius=int(H * 0.22), fill=PLATE, outline=EDGE,
                         width=max(SUPER, int(H * 0.03)))
-    # Zeichen (viewBox 32 der Webseite): sichtbar von x 3..29 und y 6..28 -> füllt die Breite B
+    # glyph (viewBox 32 of the website): visible from x 3..29 and y 6..28 -> fills the width B
     k = B / 26
     ox, oy = pad - 3 * k, pad + B / 2 - 17 * k
 
@@ -146,15 +146,15 @@ def draw_badge(height: int):
 
     w = max(1, round(2.4 * k))
     (x0, y0), (x1, y1) = pt(3, 6), pt(29, 24)
-    d.rounded_rectangle((x0, y0, x1, y1), radius=round(2 * k), outline=CYAN, width=w)       # Bildschirm
+    d.rounded_rectangle((x0, y0, x1, y1), radius=round(2 * k), outline=CYAN, width=w)       # screen
     (a1, b1), (c1, e1) = pt(11, 28), pt(21, 28)
-    d.line((a1, b1, c1, e1), fill=CYAN, width=w)                                              # Fuß
+    d.line((a1, b1, c1, e1), fill=CYAN, width=w)                                              # stand
     for cx in (a1, c1):
         d.ellipse((cx - w / 2, b1 - w / 2, cx + w / 2, b1 + w / 2), fill=CYAN)
     cx, cy = pt(16, 15)
     r = 3.4 * k
-    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=LIVE)                                    # roter Punkt
-    # Schriftzug
+    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=LIVE)                                    # red dot
+    # wordmark
     tx = pad + B + gap_x
     _draw_tracked(d, tx, top + cap_t, TITLE, ft, TEXT, t_track, stroke)
     _draw_tracked(d, tx, top + cap_t + gap + cap_s, SUBTITLE, fs, CYAN, s_track)
@@ -171,7 +171,7 @@ def _load(data: bytes | None):
         img.seek(0)
         img.load()
         return img.convert("RGBA")
-    except Exception:  # SVG, kaputte oder unbekannte Formate: Ersatzkachel
+    except Exception:  # SVG, broken, or unknown formats: fallback tile
         return None
 
 
@@ -181,8 +181,8 @@ def _tile(name: str):
     img = Image.new("RGBA", (TILE, TILE), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     d.rounded_rectangle((0, 0, TILE - 1, TILE - 1), radius=TILE // 10, fill=TILE_BG, outline=EDGE, width=3)
-    label, max_w, max_h = _label(name), TILE * 0.84, TILE * 0.56   # Textblock bleibt oberhalb des Badges (unten rechts)
-    for size in (96, 84, 70, 58, 48, 40, 32, 24):                    # größte Schrift, bei der der Name hineinpasst
+    label, max_w, max_h = _label(name), TILE * 0.84, TILE * 0.56   # text block stays above the badge (bottom right)
+    for size in (96, 84, 70, 58, 48, 40, 32, 24):                    # largest font size that still fits the name
         font = ImageFont.load_default(size=size)
         lines = _wrap(d, label, font, max_w)
         step = round(size * 1.15)
@@ -209,12 +209,12 @@ def _fit(img):
 
 
 def render_logo(source: bytes | None, name: str) -> bytes:
-    """PNG: das Logo (oder eine Kachel mit dem Namen) mit dem REAT-TV-Badge unten rechts."""
+    """PNG: the logo (or a tile with the name) with the REAT TV badge in the bottom right."""
     img = _fit(_load(source) or _tile(name))
     w, h = img.size
     bh = max(36, min(round(min(w, h) * 0.26), h // 2))
     badge = draw_badge(bh)
-    if badge.width > w * 0.62:  # das Badge ist breit: schmale Logos bekommen ein kleineres
+    if badge.width > w * 0.62:  # the badge is wide: narrow logos get a smaller one
         badge = draw_badge(max(28, int(bh * w * 0.62 / badge.width)))
     margin = max(4, round(badge.height * 0.14))
     img.alpha_composite(badge, (max(0, w - badge.width - margin), max(0, h - badge.height - margin)))

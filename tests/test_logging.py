@@ -159,3 +159,17 @@ def test_server_messages_are_translated_for_the_logs():
     assert ls.english("TV-Box nicht erreichbar") == "TV box not reachable"
     assert "kaputt" in ls.english("Cast fehlgeschlagen: kaputt") and "fehlgeschlagen" not in ls.english("Cast fehlgeschlagen: kaputt")
     assert ls.english("something else") == "something else"
+
+
+def test_plugin_entries_show_only_the_bracketed_name(tmp_path):
+    import logging
+    from app import logsetup
+    logsetup.configure(tmp_path, logsetup.clean({}))
+    try:
+        logging.getLogger("plugin").info("[reattv-adult] hallo")
+        for h in logging.getLogger().handlers:
+            h.flush()
+        line = (tmp_path / "reat-tv.log").read_text("utf-8").strip()
+        assert line.endswith("INFO    [reattv-adult] hallo") and "plugin" not in line
+    finally:
+        logsetup.shutdown()

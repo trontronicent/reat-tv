@@ -181,6 +181,22 @@ def test_a_python_plugin_delivers_programmes_and_may_print(tmp_path):
     assert not list((tmp_path / "work").iterdir())
 
 
+def test_a_plugin_logs_under_its_id_and_level(tmp_path, caplog):
+    plugin(tmp_path, "reattv-adult.py", 'def fetch(ctx):\n    ctx.log.info("hallo %s", "Welt")\n    ctx.log.warning("zwei\\nzeilen")\n    print("roh")\n    return []\n')
+    p = epgplugins.discover(tmp_path / "plugins")[0]
+    with caplog.at_level("DEBUG", logger="plugin"):
+        epgplugins.run(p, CHANNELS, 0, 1, tmp_path / "work")
+    got = [(r.levelname, r.getMessage()) for r in caplog.records if r.name == "plugin"]
+    assert got == [("INFO", "[reattv-adult] hallo Welt"), ("WARNING", "[reattv-adult] zwei zeilen"), ("DEBUG", "[reattv-adult] roh")]
+
+
+def test_log_lines_do_not_hide_a_crash_message(tmp_path, caplog):
+    plugin(tmp_path, "mein.py", 'def fetch(ctx):\n    raise ValueError("kaputt")\n')
+    p = epgplugins.discover(tmp_path / "plugins")[0]
+    with pytest.raises(RuntimeError, match="kaputt"):
+        epgplugins.run(p, CHANNELS, 0, 1, tmp_path / "work")
+
+
 def test_a_python_plugin_only_sees_the_missing_channels(tmp_path):
     plugin(tmp_path, "mein.py", f'''
 def fetch(ctx):

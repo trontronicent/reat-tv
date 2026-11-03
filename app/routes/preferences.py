@@ -1,4 +1,4 @@
-"""Einstellungen: Übergangsbild, Wiedergabe, Bildqualität, Autostart, Netzwerke, Protokolle."""
+"""Settings: slate, playback, picture quality, autostart, networks, logging."""
 from __future__ import annotations
 
 import dataclasses
@@ -22,7 +22,7 @@ def build(c: Core) -> APIRouter:
     this_pc = Depends(c.require_this_pc)
     logs = settings.data_dir / "logs"
 
-    # ---- Protokolle
+    # ---- logging
     @router.get("/api/logging")
     def get_logging(request: Request):
         files = sorted(({"name": p.name, "size": p.stat().st_size} for p in logs.glob("*.log*")), key=lambda f: f["name"]) if logs.exists() else []
@@ -39,13 +39,13 @@ def build(c: Core) -> APIRouter:
         log.info("Logging: level %s, %s MB, %s old files", cfg["level"], cfg["max_mb"], cfg["files"])
         return get_logging(request)
 
-    @router.get("/api/logging/tail", dependencies=[this_pc])            # Protokolle nennen Sender und Adressen
+    @router.get("/api/logging/tail", dependencies=[this_pc])            # logs name channels and addresses
     def logging_tail(file: str = "errors", lines: int = 200):
         if file not in logsetup.FILES:
             raise HTTPException(404, "Datei nicht gefunden")
         return {"text": logsetup.tail(logs / logsetup.FILES[file], max(1, min(2000, lines)))}
 
-    # ---- Übergangsbild
+    # ---- slate
     @router.get("/api/slate")
     def get_slate_mode():
         return {"mode": planner.slate_mode(), "modes": list(SLATE_MODES), "available": logos.available()}
@@ -57,7 +57,7 @@ def build(c: Core) -> APIRouter:
         store.set_setting("slate", body.mode)
         return get_slate_mode()
 
-    # ---- Wiedergabe
+    # ---- playback
     @router.get("/api/playback/{cid}")
     def get_playback(cid: str):
         return planner.effective(cid)
@@ -75,7 +75,7 @@ def build(c: Core) -> APIRouter:
             store.set_channel_playback(body.id, mode=body.mode, encoder=body.encoder)
         return {"ok": True}
 
-    # ---- Bildqualität
+    # ---- picture quality
     @router.get("/api/quality")
     def get_quality():
         return {"targets": {t: dataclasses.asdict(planner.quality_for(t)) for t in upscale.TARGETS},
@@ -96,7 +96,7 @@ def build(c: Core) -> APIRouter:
         store.set_setting("quality", saved)
         return {"ok": True}
 
-    # ---- Windows-Autostart
+    # ---- Windows autostart
     def autostart(call, *args):
         try:
             return call(*args)
@@ -111,7 +111,7 @@ def build(c: Core) -> APIRouter:
     def autostart_set(body: AutostartBody):
         return autostart(c.autostart.set_enabled, body.enabled)
 
-    # ---- Netzwerke
+    # ---- networks
     def networks_view(request: Request) -> dict:
         nets, rules = c.net_provider(), store.get_setting("networks") or {}
         server = request.scope.get("server")

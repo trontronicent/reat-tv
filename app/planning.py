@@ -1,4 +1,4 @@
-"""Wie läuft ein Sender zu einem Ziel: Wiedergabe-Einstellung, Auflösung der Quelle, Skalierung, Pipeline."""
+"""How a channel reaches a target: playback setting, resolution of the source, scaling, pipeline."""
 from __future__ import annotations
 
 import asyncio
@@ -19,7 +19,7 @@ from config import Settings
 
 log = logging.getLogger("reat-tv")
 ENCODER_PREFERENCE = ("nvenc", "qsv", "amf", "cpu")
-SOURCE_TTL = 600      # So lange gilt die ermittelte Auflösung einer Quelle, so lange bleibt ein Rückfall stehen (Sekunden)
+SOURCE_TTL = 600      # how long a source's detected resolution stays valid, and how long a fallback sticks (seconds)
 SLATE_MODES = ("off", "light", "full")
 
 
@@ -28,18 +28,18 @@ class Planner:
                  sr_ready=None, slate_bytes=None):
         self.settings, self.store, self.book, self.client = settings, store, book, client
         self.source_probe, self.slate_bytes = source_probe, slate_bytes
-        self.transcoder = None                               # (setzt build_core: der Transcoder braucht umgekehrt die Logo-Bilder von hier)
+        self.transcoder = None                               # (set by build_core: the transcoder in turn needs the slate frames from here)
         self._encoders = encoders
-        self.sr_cfg = sr.config_from(settings.sr_python, settings.sr_model)   # Modell für "Hochwertig" (fehlt: Stufe nicht verfügbar)
+        self.sr_cfg = sr.config_from(settings.sr_python, settings.sr_model)   # model for "High quality" (missing: tier unavailable)
         self.sr_test_pending = bool(self.sr_cfg) and sr_ready is None
-        self.ai_ok = bool(sr_ready)                          # wird beim Start per Selbsttest gesetzt
-        self.ai_bad: dict[str, float] = {}                   # Sender, bei denen die Pipeline scheiterte: eine Weile Lanczos
-        self.pipe_bad: dict[str, float] = {}                 # Sender, die sich nicht über die Pipeline schicken ließen
-        self.frames: dict[tuple[int, int], Path] = {}        # Logo als rohes Bild je Ausgabegröße (für das Mischpult)
-        self.sources: dict[str, tuple[float, str, dict]] = {}   # Sender-Id -> (Zeit, URL, {height, width, fps, vindex})
+        self.ai_ok = bool(sr_ready)                          # set at startup via self-test
+        self.ai_bad: dict[str, float] = {}                   # channels where the pipeline failed: Lanczos for a while
+        self.pipe_bad: dict[str, float] = {}                 # channels that couldn't be sent through the pipeline
+        self.frames: dict[tuple[int, int], Path] = {}        # slate as a raw frame per output size (for the mixer)
+        self.sources: dict[str, tuple[float, str, dict]] = {}   # channel id -> (time, url, {height, width, fps, vindex})
         self.ffprobe = find_ffprobe(settings.ffmpeg)
 
-    # ---- Einstellungen
+    # ---- settings
     def encoders(self) -> list[dict]:
         if self._encoders is None:
             self._encoders = detect_encoders(self.settings.ffmpeg)
@@ -62,18 +62,18 @@ class Planner:
         enc = pb["encoder"] if pb["encoder"] in avail else next((k for k in ENCODER_PREFERENCE if k in avail), None)
         out = {"mode": pb["mode"], "encoder": enc}
         ch = self.book.lookup(cid)
-        if ch is not None and ch.is_dash:  # DASH kann weder hls.js noch die Durchleitung: immer umkodieren
+        if ch is not None and ch.is_dash:  # DASH can't be handled by hls.js or passthrough: always transcode
             out.update(mode="transcode", forced="dash")
-        elif self.in_pipeline(cid):        # alles läuft über die Pipeline, also wird immer neu kodiert (Einstellung passt sich an)
+        elif self.in_pipeline(cid):        # everything runs through the pipeline, so it's always re-encoded (setting adapts)
             out.update(mode="transcode", forced="pipeline")
         return out
 
     def quality_for(self, target: str) -> upscale.Quality:
         return upscale.parse_quality((self.store.get_setting("quality") or {}).get(target), target)
 
-    # ---- Quelle
+    # ---- source
     async def _from_master(self, ch: Channel) -> dict:
-        """Ohne ffprobe: Auflösung der besten Stufe aus dem Master-Playlist (falls es einer ist)."""
+        """Without ffprobe: resolution of the best tier from the master playlist (if it is one)."""
         try:
             r = await self.client.get(ch.url, headers=upstream_headers(ch), timeout=8)
             text = r.text[:200_000] if r.status_code == 200 else ""
@@ -90,33 +90,33 @@ class Planner:
             return hit[2]
         if self.source_probe:
             info = await asyncio.to_thread(self.source_probe, ch)
-        else:  # erst der Master-Playlist (schnell), ffprobe nur wenn der nichts hergibt (Einzel-Playlist, DASH, ungewöhnlich)
+        else:  # try the master playlist first (fast), ffprobe only if that yields nothing (single playlist, DASH, unusual)
             info = {} if ch.is_dash else await self._from_master(ch)
             if (not info.get("height") or (need_dar and not info.get("dar"))) and self.ffprobe:
                 info = await asyncio.to_thread(probe_best, self.ffprobe, ch)
-        if not info.get("height"):                       # zuletzt: Ergebnis eines früheren Stream-Tests
+        if not info.get("height"):                       # last resort: result of an earlier stream test
             h = (self.store.info_for(ch.id) or {}).get("h")
             info = {"height": h} if h else {}
         self.sources[ch.id] = (time.monotonic(), ch.url, info)
         return info
 
-    # ---- Plan
+    # ---- plan
     def _model_allowed(self, ch: Channel, target: str, tier: str) -> bool:
-        # Modell nur für Browser und TV-Box (Plex wartet höchstens 25 s auf das erste Byte) und nicht für Sender,
-        # bei denen die Pipeline gerade scheiterte
+        # model only for browser and TV box (Plex waits at most 25 s for the first byte) and not for channels
+        # where the pipeline just failed
         return self.ai_ok and tier == "best" and target != "plex" and not self.recently(self.ai_bad, ch.id)
 
     def _model_free(self, ch: Channel, target: str, height: int, full: bool) -> bool:
-        """Höchstens MAX_STREAMS gleichzeitig; ein schon laufender Job zählt nicht neu."""
+        """At most MAX_STREAMS at once; a job that's already running doesn't count again."""
         family = upscale.codec_family(target, height)
         running = self.transcoder.is_alive(f"{ch.id}-ai{height}{family}p" if full else f"{ch.id}-ai{height}{family}")
         return running or self.transcoder.ai_count() < sr.MAX_STREAMS
 
     async def plan_for(self, ch: Channel, target: str, screen: int | None = None):
-        """-> (Plan, Spec oder None, effektive Wiedergabe). Gefragt wird die Quelle nur, wenn skaliert oder die Pipeline
-        genutzt werden soll."""
+        """-> (plan, spec or None, effective playback). The source is only queried if scaling or the pipeline
+        is to be used."""
         pb = self.effective(ch.id)
-        must = pb["mode"] == "transcode" and pb.get("forced") != "pipeline"   # "immer" erzwingt es nur für Sender in der Pipeline
+        must = pb["mode"] == "transcode" and pb.get("forced") != "pipeline"   # "always" only forces it for channels in the pipeline
         q = self.quality_for(target)
         height = upscale.screen_height(screen) if q.height == upscale.AUTO else int(q.height)
         full = self.in_pipeline(ch.id)
@@ -132,10 +132,10 @@ class Planner:
             p = upscale.plan(h, height, q.tier, fps=info.get("fps"), must_encode=must, ai_ok=ai_ok, src_w=src_w)
             spec = upscale.make_spec(p, target, info.get("vindex"), h, dar=info.get("dar"), fps=info.get("fps"), pipe=full)
         if full:
-            if not info:        # kurz nachsehen (gecacht): die Pipeline braucht Größe und Bildrate, bevor sie startet
+            if not info:        # briefly check (cached): the pipeline needs size and frame rate before it starts
                 try:
                     info = await asyncio.wait_for(self.source_info(ch, need_dar=True), 4)
-                except (asyncio.TimeoutError, Exception):   # (Python 3.10: die Zeitüberschreitung ist keine `Exception`-Unterart von TimeoutError)
+                except (asyncio.TimeoutError, Exception):   # (Python 3.10: the timeout isn't a subclass of `Exception` there)
                     info = {}
             if spec is None:
                 p, spec = upscale.make_pipe_plan(p, target, info.get("vindex"), info.get("height"),
@@ -143,12 +143,12 @@ class Planner:
         log.debug("Plan %s for %s: %s, spec %s, playback %s", ch.name, target, p, spec, pb)
         return p, spec, pb
 
-    # ---- Logo als rohes Bild
+    # ---- slate as a raw frame
     def frame_for(self, spec) -> Path:
         return self.frames[spec.out_size]
 
     async def ensure_frame(self, spec) -> bool:
-        """Das Logo in der Ausgabegröße der Pipeline bereitlegen. False, wenn es nicht geht (dann ohne Pipeline)."""
+        """Prepare the slate at the pipeline's output size. False if that isn't possible (then without the pipeline)."""
         if spec.out_size in self.frames:
             return True
         path = Path("slate-test") if self.slate_bytes else await asyncio.to_thread(

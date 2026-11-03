@@ -1,7 +1,8 @@
-"""Hochskalieren: Stufen, Zielauflösung und die Prüfung, ob ein Sender es überhaupt braucht.
+"""Upscaling: tiers, target resolution, and the check whether a channel even needs it.
 
-Alles hier ist reine Logik ohne Netz und ohne ffmpeg, damit sich die Entscheidung genau testen lässt:
-Ist die Quelle schon so groß wie das Ziel (oder größer), wird nichts skaliert und nichts neu kodiert.
+Everything here is pure logic without network and without ffmpeg, so the decision can be tested
+precisely: if the source is already as big as the target (or bigger), nothing is scaled and nothing
+re-encoded.
 """
 from __future__ import annotations
 
@@ -14,26 +15,26 @@ from app.streamtest import BANDWIDTH_RE, CODECS_RE, RESOLUTION_RE
 FRAME_RATE_RE = re.compile(r"FRAME-RATE=([\d.]+)")
 
 TARGETS = ("browser", "box", "plex")
-TIERS = ("off", "good", "best")             # aus, Lanczos, Real-ESRGAN
-HEIGHTS = (0, 1080, 1440, 2160)             # 0 = Original
-AUTO = "auto"                               # nur Browser: Zielhöhe aus der Bildschirmgröße
+TIERS = ("off", "good", "best")             # off, Lanczos, Real-ESRGAN
+HEIGHTS = (0, 1080, 1440, 2160)             # 0 = original
+AUTO = "auto"                               # browser only: target height from screen size
 
-# Zielbitrate in kbit/s nach Codec und Höhe. Ohne feste Rate würde NVENC das hochgerechnete Bild wieder zerdrücken.
+# Target bitrate in kbit/s by codec and height. Without a fixed rate NVENC would crush the upscaled image again.
 BITRATE = {("h264", 1080): 8000, ("h264", 1440): 14000, ("h264", 2160): 25000,
            ("hevc", 1080): 5000, ("hevc", 1440): 9000, ("hevc", 2160): 16000}
 
-# Rechenbudget für das Modell (Bildpunkte pro Sekunde der Quelle): 576p25 läuft mit gut 30 Bildern/s, 720p50 nicht.
+# Compute budget for the model (pixels per second of the source): 576p25 runs fine at a good 30 fps, 720p50 doesn't.
 AI_MAX_PIXELS_PER_SECOND = 576 * 1024 * 30
 
 
 @dataclass(frozen=True)
 class Quality:
     tier: str = "off"
-    height: int | str = 0                   # 0 = Original, AUTO nur beim Browser
+    height: int | str = 0                   # 0 = original, AUTO only for the browser
 
 
 def parse_quality(raw, target: str) -> Quality:
-    """Gespeicherte oder gesendete Angabe -> gültige Quality (Unbrauchbares wird zu 'aus / Original')."""
+    """Stored or submitted value -> valid Quality (anything unusable becomes 'off / original')."""
     raw = raw if isinstance(raw, dict) else {}
     tier = raw.get("tier") if raw.get("tier") in TIERS else "off"
     h = raw.get("height")
@@ -43,7 +44,7 @@ def parse_quality(raw, target: str) -> Quality:
 
 
 def screen_height(px: int | None) -> int:
-    """Zielhöhe für den Browser aus seiner Bildschirmhöhe in echten Pixeln; kleine Bildschirme: nichts hochrechnen."""
+    """Target height for the browser from its screen height in real pixels; small screens: never upscale."""
     if not px or px < 1000:
         return 0
     return 2160 if px >= 2000 else 1440 if px >= 1300 else 1080
@@ -51,7 +52,7 @@ def screen_height(px: int | None) -> int:
 
 @dataclass(frozen=True)
 class Plan:
-    kind: str = "passthrough"               # passthrough | encode | lanczos | ai | pipe (Pipeline ohne Skalierung)
+    kind: str = "passthrough"               # passthrough | encode | lanczos | ai | pipe (pipeline without scaling)
     target_h: int = 0
     reason: str = ""                        # off | original | unknown | big_enough | no_ai | too_heavy
 
@@ -66,11 +67,11 @@ class Plan:
 
 def plan(src_h: int | None, target_h: int, tier: str, *, fps: float | None = None, must_encode: bool = False,
          ai_ok: bool = False, src_w: int | None = None) -> Plan:
-    """Was tun mit einer Quelle der Höhe `src_h`, wenn `target_h` gewünscht ist?
+    """What to do with a source of height `src_h` when `target_h` is wanted?
 
-    Skaliert wird nur, wenn die Quelle kleiner als das Ziel ist. Alles andere (aus, Original, Höhe unbekannt,
-    Quelle schon groß genug) lässt den Stream unverändert: ohne Neukodieren, es sei denn `must_encode`
-    (Modus "Neu kodieren" oder DASH). Eine unbekannte Höhe wird nie geraten."""
+    Scaling happens only if the source is smaller than the target. Everything else (off, original,
+    height unknown, source already big enough) leaves the stream unchanged: without re-encoding, unless
+    `must_encode` (mode "re-encode" or DASH). An unknown height is never guessed."""
     base = Plan("encode" if must_encode else "passthrough")
     if tier not in TIERS or tier == "off":
         return Plan(base.kind, 0, "off")
@@ -90,29 +91,29 @@ def plan(src_h: int | None, target_h: int, tier: str, *, fps: float | None = Non
 
 
 def codec_family(target: str, target_h: int) -> str:
-    """HEVC nur für die TV-Box in 4K (H.264 4K schafft sie nicht sicher); Browser und Plex bekommen H.264."""
+    """HEVC only for the TV box in 4K (it can't reliably handle H.264 4K); browser and Plex get H.264."""
     return "hevc" if target == "box" and target_h >= 2160 else "h264"
 
 
 @dataclass(frozen=True)
 class Spec:
-    """Was ffmpeg zusätzlich tun soll, wenn skaliert wird."""
-    vf: str                                 # Filterkette
+    """What ffmpeg should additionally do when scaling."""
+    vf: str                                 # filter chain
     codec: str                              # h264 | hevc
-    kbit: int                               # Zielbitrate
-    video_index: int | None = None          # Videostrom der besten Stufe in einem Master-Playlist (None = erster)
-    ai: bool = False                        # Bild geht durch das Modell, bevor es kodiert wird
-    src_h: int | None = None                # Höhe der Quelle
-    src_size: tuple[int, int] | None = None  # Bildgröße (quadratische Pixel), mit der das Modell rechnet
-    out_size: tuple[int, int] | None = None  # Bildgröße nach dem Modell
-    fps: float = 25.0                       # feste Bildrate der Pipeline
-    pipe: bool = False                      # läuft über die Pipeline mit Übergangsbild (Modus "immer")
+    kbit: int                               # target bitrate
+    video_index: int | None = None          # video stream of the best level in a master playlist (None = first)
+    ai: bool = False                        # image goes through the model before being encoded
+    src_h: int | None = None                # height of the source
+    src_size: tuple[int, int] | None = None  # image size (square pixels) that the model computes with
+    out_size: tuple[int, int] | None = None  # image size after the model
+    fps: float = 25.0                       # fixed frame rate of the pipeline
+    pipe: bool = False                      # runs through the pipeline with slate image (mode "always")
 
 
 def scale_filter(target_h: int) -> str:
-    """Lanczos auf die Zielhöhe. Die Breite folgt dem Darstellungsverhältnis und das Ergebnis hat quadratische Pixel
-    (SD-Quellen sind meist 720x576 mit 16:9 gemeint). `max` ist die Sicherung: es wird nie verkleinert.
-    yadif greift nur bei Bildern, die als Halbbilder markiert sind."""
+    """Lanczos to the target height. Width follows the display aspect ratio and the result has square
+    pixels (SD sources are usually 720x576 meant as 16:9). `max` is the safeguard: it never shrinks.
+    yadif only kicks in for frames marked as interlaced."""
     h = f"max(ih,{target_h})"
     return f"yadif=mode=0:deint=interlaced,scale=w='trunc({h}*dar/2)*2':h='{h}':flags=lanczos,setsar=1"
 
@@ -122,12 +123,12 @@ def even(x: float) -> int:
 
 
 def square_size(height: int, dar: float | None) -> tuple[int, int]:
-    """Breite und Höhe bei quadratischen Pixeln (Darstellungsverhältnis; ohne Angabe 16:9)."""
+    """Width and height with square pixels (display aspect ratio; defaults to 16:9 if not given)."""
     return even(height * (dar or 16 / 9)), even(height)
 
 
 def bitrate_for(family: str, height: int) -> int:
-    """Zielbitrate (kbit/s) für beliebige Höhen: die Tabelle gilt für 1080/1440/2160, darunter wird abgestuft."""
+    """Target bitrate (kbit/s) for arbitrary heights: the table applies to 1080/1440/2160, below that it's scaled down."""
     if (family, height) in BITRATE:
         return BITRATE[(family, height)]
     base = 3000 if height <= 576 else 5000 if height <= 720 else 8000 if height <= 1080 else 14000 if height <= 1440 else 25000
@@ -147,14 +148,14 @@ def make_spec(p: Plan, target: str, video_index: int | None = None, src_h: int |
                 fps=min(fps or 25.0, 60.0), pipe=pipe)
 
 
-PIPE_MAX_HEIGHT = 1080   # größer als das schafft der Weg über rohe Bilder nicht gemütlich (4K: 12 MB je Bild)
+PIPE_MAX_HEIGHT = 1080   # bigger than this, the raw-image path isn't comfortable (4K: 12 MB per frame)
 
 
 def make_pipe_plan(p: Plan, target: str, video_index: int | None, src_h: int | None, *, dar: float | None = None,
                    fps: float | None = None) -> tuple[Plan, Spec | None]:
-    """Modus "immer": der Sender geht durch die Pipeline. Skaliert wird wie geplant, sonst bleibt die Größe der Quelle.
-    Es wird nie verkleinert und nichts geraten: Ist die Höhe unbekannt oder liegt Quelle oder Ziel über 1080p, bleibt der
-    Sender außerhalb der Pipeline (Spec None) und läuft wie im Modus "leicht"."""
+    """Mode "always": the channel goes through the pipeline. Scaling happens as planned, otherwise the
+    source's size is kept. It never shrinks and never guesses: if the height is unknown or source or
+    target is above 1080p, the channel stays outside the pipeline (Spec None) and runs like in mode "light"."""
     if p.scales:
         if p.target_h > PIPE_MAX_HEIGHT:
             return p, None
@@ -168,17 +169,17 @@ def make_pipe_plan(p: Plan, target: str, video_index: int | None, src_h: int | N
 
 
 def profile_of(p: Plan, spec: Spec | None) -> str:
-    """Kurzer Name für den Job im Transcoder: gleiche Einstellungen teilen sich einen ffmpeg-Prozess."""
+    """Short name for the job in the transcoder: identical settings share one ffmpeg process."""
     if spec is None:
         return ""
     return f"{p.kind}{p.target_h}{spec.codec}" + ("p" if spec.pipe else "")
 
 
-# ---- Master-Playlist: welche Stufe ist die beste und wie hoch ist sie?
+# ---- Master playlist: which level is the best, and how high is it?
 
 @dataclass(frozen=True)
 class Variant:
-    index: int                              # Position unter den Video-Stufen (so zählt ffmpeg: 0:v:N)
+    index: int                              # position among the video levels (this is how ffmpeg counts: 0:v:N)
     height: int | None
     width: int | None
     bandwidth: int
@@ -193,7 +194,7 @@ def video_variants(text: str) -> list[Variant]:
             continue
         res, codecs, bw = RESOLUTION_RE.search(ln), CODECS_RE.search(ln), BANDWIDTH_RE.search(ln)
         if not res and not (codecs and split_codecs(codecs.group(1))[0]):
-            continue                         # reine Audiostufe
+            continue                         # pure audio level
         w, h = (int(x) for x in res.group(1).split("x")) if res else (None, None)
         fr = FRAME_RATE_RE.search(ln)
         out.append(Variant(len(out), h, w, int(bw.group(1)) if bw else 0, float(fr.group(1)) if fr else None))

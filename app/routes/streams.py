@@ -1,4 +1,4 @@
-"""Streams für Browser und TV-Box: Playlist, Abschnitte, Durchreichen."""
+"""Streams for browser and TV box: playlist, segments, passthrough."""
 from __future__ import annotations
 
 import asyncio
@@ -17,7 +17,7 @@ from app.transcode import rewrite_tx_playlist
 
 log = logging.getLogger("reat-tv")
 SAFE_NAME = re.compile(r"^[\w.\-]+$")
-START_SECONDS = 40                # so lange darf ein Job bis zur ersten Playlist brauchen
+START_SECONDS = 40                # how long a job may take until its first playlist
 NO_STORE = {"Cache-Control": "no-store"}
 
 
@@ -28,7 +28,7 @@ def build(c: Core) -> APIRouter:
     async def serve_transcoded(ch: Channel, encoder: str | None, spec=None, profile: str = "") -> Response:
         if not encoder:
             raise HTTPException(400, "Kein Encoder verfügbar")
-        await asyncio.to_thread(transcoder.ensure, ch, encoder, spec, profile)   # (startet Prozesse, wartet auf Anschlüsse)
+        await asyncio.to_thread(transcoder.ensure, ch, encoder, spec, profile)   # (starts processes, waits for ports)
         key = f"{ch.id}-{profile}" if profile else ch.id
         loop = asyncio.get_running_loop()
         deadline = loop.time() + START_SECONDS
@@ -44,16 +44,16 @@ def build(c: Core) -> APIRouter:
 
     @router.get("/stream/{cid}.m3u8")
     async def stream(cid: str, t: str = "browser", sh: int | None = None):
-        """t = wer fragt (browser, box); sh = Bildschirmhöhe in Pixeln, nur für "automatisch" im Browser."""
+        """t = who is asking (browser, box); sh = screen height in pixels, only for "automatic" in the browser."""
         ch = c.channel_or_404(cid)
         book.pin(ch)
         c.activity.requested[cid] = time.monotonic()
         target = t if t in upscale.TARGETS else "browser"
         p, spec, pb = await planner.plan_for(ch, target, sh)
         if spec is not None and spec.pipe and not await planner.ensure_frame(spec):
-            planner.pipe_bad[ch.id] = time.monotonic()      # kein Logo-Bild (ohne Pillow): ohne Pipeline weiter
+            planner.pipe_bad[ch.id] = time.monotonic()      # no slate frame (no Pillow): continue without the pipeline
             p, spec, pb = await planner.plan_for(ch, target, sh)
-        if planner.slate_mode() != "off" and not (spec is not None and spec.pipe):   # ("immer": nur für Sender außerhalb der Pipeline)
+        if planner.slate_mode() != "off" and not (spec is not None and spec.pipe):   # ("always": only for channels outside the pipeline)
             text = await c.relays.playlist(ch, p, spec, pb)
             if text is not None:
                 return Response(text, media_type=HLS_TYPE, headers=NO_STORE)
@@ -66,9 +66,9 @@ def build(c: Core) -> APIRouter:
                 raise
         log.warning("%s: pipeline failed, falling back without it", ch.name)
         if spec.ai:
-            planner.ai_bad[ch.id] = time.monotonic()   # z. B. Quelle ohne Ton: es geht mit Lanczos weiter
+            planner.ai_bad[ch.id] = time.monotonic()   # e.g. source has no audio: continue with Lanczos
         if spec.pipe:
-            planner.pipe_bad[ch.id] = time.monotonic() # dito: ohne Pipeline (mit Vorpuffer-Weg) weiter
+            planner.pipe_bad[ch.id] = time.monotonic() # ditto: continue without the pipeline (prebuffer path)
         p, spec, pb = await planner.plan_for(ch, target, sh)
         return await serve_transcoded(ch, pb["encoder"], spec, upscale.profile_of(p, spec))
 
@@ -86,7 +86,7 @@ def build(c: Core) -> APIRouter:
         ch = book.lookup(channel)
         if is_local_target(u, ch):
             raise HTTPException(403, "Dieses Ziel wird nicht durchgereicht")
-        book.pin(ch)  # Medien-Playlists laufen über /p: auch sie halten den Sender nach einem Listenwechsel am Leben
+        book.pin(ch)  # media playlists go through /p too: they also keep the channel alive after a list change
         return await proxy_response(c.client, u, ch)
 
     @router.get("/tx/{cid}/{name}")
@@ -95,7 +95,7 @@ def build(c: Core) -> APIRouter:
         if path is None:
             raise HTTPException(404, "Datei nicht gefunden")
         transcoder.touch(cid)
-        book.pin(book.lookup(cid[:12]))  # cid ist der Job-Schlüssel: Sender-Id, evtl. mit Profil
+        book.pin(book.lookup(cid[:12]))  # cid is the job key: channel id, possibly with a profile
         media = HLS_TYPE if name.endswith(".m3u8") else "video/mp2t"
         return FileResponse(path, media_type=media, headers=NO_STORE)
 

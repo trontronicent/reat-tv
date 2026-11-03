@@ -23,8 +23,8 @@ JOIN = "mapping m JOIN programme p ON p.source = m.source AND p.epg_id = m.epg_i
 
 
 def fill_stops(programmes: list[Programme]) -> list[Programme]:
-    """Doppelte (Kanal, Start) entfernen; fehlendes Ende = Start der nächsten Sendung;
-    ohne Ende oder mit Ende <= Start verwerfen."""
+    """Remove duplicate (channel, start); missing end = start of the next programme;
+    discard if there's no end or end <= start."""
     seen: set[tuple[str, int]] = set()
     uniq: list[Programme] = []
     for p in sorted(programmes, key=lambda p: (p.epg_id, p.start)):
@@ -60,7 +60,7 @@ class EpgDb:
             return self._con.execute(sql, args).fetchall()
 
     def replace_source(self, source: str, mapping: dict[str, str], programmes: list[Programme]) -> None:
-        """Daten einer Quelle atomar ersetzen. Bei Fehler bleibt alles wie vorher."""
+        """Atomically replace a source's data. On error everything stays as before."""
         rows = fill_stops(programmes)
         with self._lock:
             c = self._con
@@ -78,7 +78,7 @@ class EpgDb:
                 raise
 
     def coverage(self, source: str, lo: int, hi: int) -> dict[str, int]:
-        """Sekunden in [lo, hi), die eine Quelle je Sender abdeckt."""
+        """Seconds in [lo, hi) that a source covers, per channel."""
         return dict(self._rows(
             f"SELECT m.channel_id, SUM(MIN(p.stop, ?) - MAX(p.start, ?)) FROM {JOIN} "
             "WHERE m.source = ? AND p.stop > ? AND p.start < ? GROUP BY m.channel_id", (hi, lo, source, lo, hi)))
@@ -97,7 +97,7 @@ class EpgDb:
                 (source, int(ok), checked, checked if ok else 0, message, channels))
 
     def set_failed(self, source: str, message: str, checked: int) -> None:
-        """Fehler vermerken, ohne Anzahl und letzten Erfolg zu verlieren."""
+        """Record an error without losing the count and last success."""
         with self._lock:
             self._con.execute(
                 "INSERT INTO source_status(source, ok, checked, ok_at, message, channels) VALUES (?, 0, ?, 0, ?, 0) "

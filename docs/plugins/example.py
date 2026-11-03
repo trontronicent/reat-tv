@@ -7,6 +7,7 @@ NAME = "Example placeholder"
 
 
 def fetch(ctx):
+    ctx.log.info("Placeholders for %d channels", len(ctx.channels))     # also: debug, warning, error
     for channel in ctx.channels:
         start = ctx.start
         while start < ctx.stop:

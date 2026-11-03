@@ -6,8 +6,8 @@ import socket
 
 
 def pick_ip_for(target: str, ifaces: list[tuple[str, str]]) -> str | None:
-    """Eigene IPv4-Adresse, die im selben Subnetz wie `target` liegt; sonst die erste
-    Nicht-Loopback-Adresse; sonst None."""
+    """Own IPv4 address that lies in the same subnet as `target`; otherwise the first
+    non-loopback address; otherwise None."""
     t = ipaddress.ip_address(target)
     for ip, mask in ifaces:
         if t in ipaddress.ip_network(f"{ip}/{mask}", strict=False):
@@ -33,7 +33,7 @@ VIRTUAL_RE = re.compile(r"vethernet|vmware|virtualbox|vbox|hyper-v|wsl|docker|lo
 
 
 def classify_addr(ip: str, iface: str) -> str:
-    """Art einer Adresse: loopback | linklocal | hotspot (Windows-Hotspot, 192.168.137.x) | virtual | lan"""
+    """Kind of an address: loopback | linklocal | hotspot (Windows hotspot, 192.168.137.x) | virtual | lan"""
     if ip.startswith("127."):
         return "loopback"
     if ip.startswith("169.254."):
@@ -46,7 +46,7 @@ def classify_addr(ip: str, iface: str) -> str:
 
 
 def local_addrs() -> list[dict]:
-    """Alle IPv4-Adressen dieses PCs mit Schnittstellenname: [{iface, ip, mask, kind}]"""
+    """All IPv4 addresses of this PC with interface name: [{iface, ip, mask, kind}]"""
     import psutil
 
     out = []

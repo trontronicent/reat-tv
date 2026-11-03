@@ -1,11 +1,11 @@
-"""Hochwertiges Hochrechnen mit Real-ESRGAN: drei Prozesse hintereinander.
+"""High-quality upscaling with Real-ESRGAN: three processes chained together.
 
-    ffmpeg (entzerren, auf quadratische Pixel bringen, RGB) --Pipe--> srworker.py (Modell auf der Grafikkarte)
-        --Pipe--> ffmpeg (kodieren, HLS)         Ton: kommt aus dem ersten ffmpeg über einen lokalen TCP-Anschluss
+    ffmpeg (deinterlace, square up pixels, RGB) --pipe--> srworker.py (model on the GPU)
+        --pipe--> ffmpeg (encode, HLS)         Audio: comes from the first ffmpeg via a local TCP port
 
-Beide Seiten starten bei Zeit 0 und das Video läuft mit fester Bildrate, so bleiben Bild und Ton im Takt.
-Die Python-Umgebung mit PyTorch und das Modell kommen aus IPTV_SR_PYTHON und IPTV_SR_MODEL; fehlen sie oder schlägt
-der Selbsttest fehl, ist die Stufe "Hochwertig" nicht verfügbar und es wird Lanczos genommen.
+Both sides start at time 0 and the video runs at a fixed frame rate, so picture and sound stay in sync.
+The Python environment with PyTorch and the model come from IPTV_SR_PYTHON and IPTV_SR_MODEL; if they're missing or
+the self-test fails, the "high quality" tier isn't available and Lanczos is used instead.
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from app.transcode import codec_args, hls_args
 
 WORKER = Path(__file__).with_name("srworker.py")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-MAX_STREAMS = 2            # so viele Streams gleichzeitig durchs Modell; weitere fallen auf Lanczos zurück
+MAX_STREAMS = 2            # this many streams through the model at once; more fall back to Lanczos
 
 
 @dataclass(frozen=True)
@@ -37,7 +37,7 @@ def config_from(python: str, model: str) -> SrConfig | None:
 
 
 def selftest(cfg: SrConfig, run=subprocess.run, timeout: float = 90.0) -> bool:
-    """Lädt das Modell und rechnet ein Testbild. Das dauert ein paar Sekunden (PyTorch), also nicht im Anfragepfad."""
+    """Loads the model and processes a test image. This takes a few seconds (PyTorch), so not in the request path."""
     try:
         r = run([cfg.python, str(WORKER), "--model", cfg.model, "--selftest"], capture_output=True, timeout=timeout,
                 creationflags=NO_WINDOW)
@@ -47,7 +47,7 @@ def selftest(cfg: SrConfig, run=subprocess.run, timeout: float = 90.0) -> bool:
 
 
 def decode_cmd(ffmpeg: str, ch: Channel, spec, port: int) -> list[str]:
-    """Quelle -> rohe RGB-Bilder auf stdout (feste Bildrate, Zeit ab 0) und Ton als AAC in MPEG-TS an den lokalen Anschluss."""
+    """Source -> raw RGB frames on stdout (fixed frame rate, time from 0) and audio as AAC in MPEG-TS to the local port."""
     sw, sh = spec.src_size
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-user_agent", ch.user_agent or DEFAULT_UA]
     if ch.referrer:
@@ -68,13 +68,13 @@ def worker_cmd(cfg: SrConfig, spec) -> list[str]:
 
 
 def encode_cmd(ffmpeg: str, encoder: str, spec, outdir: Path, port: int) -> list[str]:
-    """Bilder vom Modell (yuv420p) plus Ton vom Decoder -> HLS. Ton wird nur durchgereicht."""
+    """Frames from the model (yuv420p) plus audio from the decoder -> HLS. Audio is only passed through."""
     ow, oh = spec.out_size
     codec, extra = codec_args(encoder, spec.codec)
     k = spec.kbit
     return [ffmpeg, "-hide_banner", "-loglevel", "warning", "-nostdin",
-            # Reihenfolge ist wichtig: erst der Anschluss (der Decoder verbindet sich sofort), dann das Video aus dem Modell.
-            # Umgekehrt wartete der Encoder auf Bilder, die erst kommen, wenn er den Anschluss geöffnet hat.
+            # Order matters: the port first (the decoder connects right away), then the video from the model.
+            # The other way around, the encoder would wait for frames that only arrive once it has opened the port.
             "-analyzeduration", "1000000", "-probesize", "500000",
             "-f", "mpegts", "-i", f"tcp://127.0.0.1:{port}?listen=1&listen_timeout=20000",
             "-f", "rawvideo", "-pix_fmt", "yuv420p", "-video_size", f"{ow}x{oh}", "-framerate", f"{spec.fps:g}", "-i", "pipe:0",
@@ -84,12 +84,12 @@ def encode_cmd(ffmpeg: str, encoder: str, spec, outdir: Path, port: int) -> list
             "-color_range", "tv", "-c:a", "copy", *hls_args(outdir)]
 
 
-PORTS = (20000, 32000)                 # lokale Anschlüsse für den Ton: unterhalb der Bereiche für ausgehende Verbindungen
+PORTS = (20000, 32000)                 # local ports for audio: below the ranges used for outgoing connections
 
 
 def free_port() -> int:
-    """Ein freier Anschluss außerhalb des Bereichs für ausgehende Verbindungen. Aus diesem Bereich (bind auf 0) verteilt
-    Windows der Reihe nach: bis ffmpeg oder das Mischpult lauschen, hätte eine beliebige Verbindung ihn schon belegt."""
+    """A free port outside the range used for outgoing connections. Windows hands those out sequentially (bind to 0):
+    by the time ffmpeg or the mixer start listening, any random outgoing connection could already have taken it."""
     for _ in range(200):
         port = random.randrange(*PORTS)
         with socket.socket() as s:
@@ -102,8 +102,8 @@ def free_port() -> int:
 
 
 def is_listening(port: int) -> bool:
-    """Hört schon jemand auf dem Anschluss? (Eigener Bindeversuch scheitert dann; ein Verbindungsversuch würde den
-    einzigen erlaubten Client verbrauchen.)"""
+    """Is someone already listening on the port? (Our own bind attempt then fails; a connection attempt would use up
+    the one connection a listener allows.)"""
     with socket.socket() as s:
         try:
             s.bind(("127.0.0.1", port))
@@ -113,10 +113,10 @@ def is_listening(port: int) -> bool:
 
 
 class Pipeline:
-    """Die drei Prozesse als einer: lebt, solange der Encoder lebt; bricht ein Teil weg, geht alles aus."""
+    """The three processes as one: lives as long as the encoder lives; if one part dies, everything goes down."""
 
     def __init__(self, procs: list):
-        self.procs = procs          # in Datenrichtung: Decoder, Modell, Encoder
+        self.procs = procs          # in data-flow order: decoder, model, encoder
 
     @property
     def encoder(self):
@@ -127,7 +127,7 @@ class Pipeline:
         if rc is not None:
             return rc
         for p in self.procs[:-1]:
-            if p.poll() not in (None, 0):   # Decoder oder Modell abgestürzt: ohne sie kommt nichts mehr
+            if p.poll() not in (None, 0):   # decoder or model crashed: nothing more will come without them
                 self.terminate()
                 return p.poll()
         return None
@@ -154,14 +154,14 @@ class Pipeline:
 def launch(cfg: SrConfig, ffmpeg: str, ch: Channel, encoder: str, spec, outdir: Path, log, popen=subprocess.Popen,
            is_listening=is_listening, sleep=time.sleep) -> Pipeline:
     port = free_port()
-    r1, w1 = os.pipe()          # Decoder -> Modell
-    r2, w2 = os.pipe()          # Modell -> Encoder
+    r1, w1 = os.pipe()          # decoder -> model
+    r2, w2 = os.pipe()          # model -> encoder
     procs: list = []
     try:
         enc = popen(encode_cmd(ffmpeg, encoder, spec, outdir, port), stdin=r2, stdout=subprocess.DEVNULL, stderr=log,
                     creationflags=NO_WINDOW)
         procs.insert(0, enc)
-        for _ in range(100):    # der Encoder muss auf dem Anschluss lauschen, bevor der Decoder verbindet
+        for _ in range(100):    # the encoder must be listening on the port before the decoder connects
             if is_listening(port) or enc.poll() is not None:
                 break
             sleep(0.05)
@@ -178,7 +178,7 @@ def launch(cfg: SrConfig, ffmpeg: str, ch: Channel, encoder: str, spec, outdir: 
                 pass
         raise
     finally:
-        for fd in (r1, w1, r2, w2):   # die Kindprozesse haben ihre Kopien; hier offen gelassene Enden hielten die Pipes auf
+        for fd in (r1, w1, r2, w2):   # the child processes have their own copies; leaving ends open here would keep the pipes alive
             try:
                 os.close(fd)
             except OSError:

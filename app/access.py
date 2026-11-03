@@ -1,8 +1,8 @@
-"""Zugang pro Netzwerk: wer über welches Netzwerk (Netzwerkkarte) kommt, darf die App (Oberfläche und Streams) nutzen.
+"""Access per network: whoever comes in over a given network (network card) may use the app (UI and streams).
 
-Maßgeblich ist die Adresse dieses PCs, an der die Verbindung ankam (scope["server"]), nicht die des Clients: So lässt
-sich z. B. das WLAN sperren und der Hotspot freigeben. Dieser PC selbst (127.x) ist immer erlaubt, also kann man sich
-nie selbst aussperren. Was nicht gesperrt wurde, ist erlaubt (auch neu auftauchende Netzwerke).
+What matters is the address of this PC where the connection arrived (scope["server"]), not the client's: this lets
+you e.g. lock Wi-Fi while leaving the hotspot open. This PC itself (127.x) is always allowed, so you can never lock
+yourself out. Anything not locked is allowed (including newly appearing networks).
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ CACHE_SECONDS = 10
 
 
 def networks(addrs: list[dict] | None = None) -> list[dict]:
-    """Alle Netzwerke dieses PCs, eines je Subnetz: [{id (CIDR), iface, ip, mask, kind, locked}]"""
+    """All networks of this PC, one per subnet: [{id (CIDR), iface, ip, mask, kind, locked}]"""
     seen: dict[str, dict] = {}
     for a in addrs if addrs is not None else local_addrs():
         net = ipaddress.ip_network(f"{a['ip']}/{a['mask']}", strict=False)
@@ -36,7 +36,7 @@ def find(nets: list[dict], local_ip: str) -> dict | None:
 
 
 def allowed(nets: list[dict], rules: dict, local_ip: str) -> bool:
-    """Darf eine Verbindung, die an `local_ip` ankam, durch? Unbekanntes und Loopback: ja."""
+    """May a connection that arrived at `local_ip` through? Unknown and loopback: yes."""
     net = find(nets, local_ip)
     if net is None or net["locked"]:
         return True
@@ -44,8 +44,8 @@ def allowed(nets: list[dict], rules: dict, local_ip: str) -> bool:
 
 
 class BehindGateway:
-    """Hinter dem Vorposten (`app/gateway.py`) kommt alles von 127.0.0.1: Die echten Adressen stehen in seinen Kopfzeilen.
-    Geglaubt wird ihnen nur von diesem PC aus; von außen erreicht niemand den Port der App."""
+    """Behind the outpost (`app/gateway.py`), everything comes from 127.0.0.1: the real addresses are in its headers.
+    They're only trusted from this PC; nobody from outside reaches the app's port."""
 
     def __init__(self, app):
         self.app = app
@@ -61,7 +61,7 @@ class BehindGateway:
 
 
 class AccessMiddleware:
-    """Reines ASGI: antwortet bei gesperrtem Netzwerk mit 403, bevor die App etwas sieht."""
+    """Pure ASGI: responds with 403 for a locked network, before the app sees anything."""
 
     def __init__(self, app, get_rules, get_networks=networks, clock=time.monotonic):
         self.app, self.get_rules, self.get_networks, self.clock = app, get_rules, get_networks, clock

@@ -1,11 +1,12 @@
-"""Die Pipeline für "Übergangsbild: immer": Decoder -> (Modell) -> Mischpult -> Encoder.
+"""The pipeline for "slate image: always": decoder -> (model) -> mixer -> encoder.
 
-    ffmpeg (entzerren, skalieren, roh) --Pipe--> [srworker.py] --Pipe--> mixer.py --Pipe--> ffmpeg (kodieren)
-    Ton: ffmpeg --TCP--> mixer.py --TCP--> ffmpeg
+    ffmpeg (deinterlace, scale, raw) --pipe--> [srworker.py] --pipe--> mixer.py --pipe--> ffmpeg (encode)
+    audio: ffmpeg --tcp--> mixer.py --tcp--> ffmpeg
 
-Das Mischpult gibt in Echtzeit ein gleichbleibendes Format aus und zeigt das Logo, solange der Sender nicht stabil kommt.
-Es startet Decoder (und Modell) selbst und startet sie neu, wenn sie hängen oder enden: Encoder und Strom laufen weiter.
-Der Encoder schreibt entweder HLS in einen Ordner (Box, Browser) oder MPEG-TS auf stdout (Plex).
+The mixer outputs a consistent format in real time and shows the logo as long as the channel isn't
+coming in stably. It starts the decoder (and model) itself and restarts them if they hang or end:
+encoder and stream keep running.
+The encoder writes either HLS into a folder (box, browser) or MPEG-TS to stdout (Plex).
 """
 from __future__ import annotations
 
@@ -31,8 +32,8 @@ MIXER = Path(__file__).with_name("mixer.py")
 
 
 def decode_cmd(ffmpeg: str, ch: Channel, spec, port: int) -> list[str]:
-    """Quelle -> rohe Bilder auf stdout (feste Bildrate, Zeit ab 0), Ton als s16le an das Mischpult.
-    Mit Modell (spec.ai) in RGB und kleiner Größe, sonst gleich in der Ausgabegröße als yuv420p."""
+    """Source -> raw frames on stdout (fixed frame rate, time starting at 0), audio as s16le to the mixer.
+    With a model (spec.ai) in RGB and small size, otherwise directly at output size as yuv420p."""
     ow, oh = spec.out_size
     if spec.ai:
         sw, sh = spec.src_size
@@ -60,12 +61,12 @@ def mixer_cmd(spec, slate_file: Path, audio_in: int, audio_out: int, decoder: li
 
 
 def encode_cmd(ffmpeg: str, encoder: str, spec, outdir: Path | None, audio_port: int) -> list[str]:
-    """Rohe Bilder (stdin) und rohen Ton (TCP) -> HLS in `outdir`, oder MPEG-TS auf stdout (outdir None)."""
+    """Raw frames (stdin) and raw audio (TCP) -> HLS into `outdir`, or MPEG-TS to stdout (outdir None)."""
     ow, oh = spec.out_size
     codec, extra = codec_args(encoder, spec.codec)
     k = spec.kbit
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "warning", "-nostdin",
-           # erst der Anschluss (das Mischpult verbindet sich sofort), dann das Video; umgekehrt verklemmt sich der Start
+           # connection first (the mixer connects immediately), then the video; the other way around the start deadlocks
            "-f", "s16le", "-ar", "48000", "-ac", "2", "-i", f"tcp://127.0.0.1:{audio_port}?listen=1&listen_timeout=20000",
            "-f", "rawvideo", "-pix_fmt", "yuv420p", "-video_size", f"{ow}x{oh}", "-framerate", f"{spec.fps:g}", "-i", "pipe:0",
            "-map", "1:v:0", "-map", "0:a:0",
@@ -79,11 +80,12 @@ def encode_cmd(ffmpeg: str, encoder: str, spec, outdir: Path | None, audio_port:
 
 def launch(cfg, ffmpeg: str, ch: Channel, encoder: str, spec, outdir: Path | None, log, slate_file: Path,
            popen=subprocess.Popen, is_listening=is_listening, sleep=time.sleep) -> Pipeline:
-    """Startet Encoder (lauscht) und Mischpult (lauscht, verbindet, startet dann Decoder und bei Bedarf das Modell selbst).
-    `cfg` ist die Modell-Umgebung (nur nötig, wenn spec.ai)."""
+    """Starts the encoder (listens) and the mixer (listens, connects, then starts the decoder and, if
+    needed, the model itself).
+    `cfg` is the model environment (only needed if spec.ai)."""
     port_enc, port_mix = free_port(), free_port()
     logger.debug("Pipeline %s: Decoder %s", ch.name, mask(" ".join(decode_cmd(ffmpeg, ch, spec, port_mix))))
-    r_mix, w_mix = os.pipe()               # Mischpult -> Encoder
+    r_mix, w_mix = os.pipe()               # mixer -> encoder
     procs: list = []
     out = subprocess.PIPE if outdir is None else subprocess.DEVNULL
     try:
@@ -119,7 +121,7 @@ def launch(cfg, ffmpeg: str, ch: Channel, encoder: str, spec, outdir: Path | Non
 
 
 def open_log(path: Path, limit: int = 5_000_000):
-    """Protokoll zum Anhängen. Das Mischpult schreibt alle 10 s eine Zeile: über `limit` fängt es neu an (eine alte Runde bleibt)."""
+    """Log file to append to. The mixer writes one line every 10 s: past `limit` it starts over (one old round is kept)."""
     try:
         if path.stat().st_size > limit:
             os.replace(path, path.with_suffix(".old.log"))
@@ -129,7 +131,7 @@ def open_log(path: Path, limit: int = 5_000_000):
 
 
 def ts_stream(ffmpeg: str, encoder, cfg, slate_file, workdir: Path, chunk: int = 65536, popen=subprocess.Popen):
-    """Wie plex.ffmpeg_ts_stream, aber über die Pipeline: Async-Generator mit MPEG-TS (erst Logo, dann der Sender)."""
+    """Like plex.ffmpeg_ts_stream, but via the pipeline: async generator with MPEG-TS (logo first, then the channel)."""
     async def stream(ch: Channel, spec) -> AsyncIterator[bytes]:
         log = open_log(workdir / "pipe-plex.log")
         pipeline = await asyncio.to_thread(launch, cfg, ffmpeg, ch, encoder() if callable(encoder) else encoder, spec, None, log,

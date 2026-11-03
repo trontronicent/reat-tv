@@ -1,4 +1,4 @@
-"""TV-Box (Google Cast)."""
+"""TV box (Google Cast)."""
 from __future__ import annotations
 
 import asyncio
@@ -18,7 +18,7 @@ log = logging.getLogger("reat-tv")
 
 @contextlib.contextmanager
 def box_errors():
-    """Fehler der Box werden protokolliert und kommen als 502 beim Client an."""
+    """Box errors get logged and reach the client as 502."""
     try:
         yield
     except CastError as e:
@@ -48,14 +48,14 @@ def build(c: Core) -> APIRouter:
 
     @router.get("/api/cast/devices")
     async def cast_devices():
-        """Cast-Geräte im Netz suchen (dauert ein paar Sekunden) und angeben, welches gerade gewählt ist."""
+        """Search for Cast devices on the network (takes a few seconds) and state which one is currently chosen."""
         with box_errors():
             found = await asyncio.to_thread(caster.list_devices)
         return {"devices": found, "host": caster.host, "name": caster.name}
 
     @router.post("/api/cast/device")
     def cast_device(body: BoxBody):
-        """Box wählen (Name und Adresse leer = keine). Die Wahl bleibt über Neustarts erhalten."""
+        """Choose a box (empty name and address = none). The choice persists across restarts."""
         host, name = body.host.strip()[:255], body.name.strip()[:120]
         caster.configure(host, name)
         c.store.set_setting("cast", {"host": host, "name": name})

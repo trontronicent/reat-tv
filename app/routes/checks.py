@@ -1,4 +1,4 @@
-"""Quellen prüfen: einzeln und ganze Listen."""
+"""Check sources: individually and whole lists."""
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
@@ -14,23 +14,23 @@ def build(c: Core) -> APIRouter:
 
     @router.post("/api/test")
     async def stream_test(body: IdBody):
-        """Schonender Test der Quelle (Playlist + wenige KB), immer nur einer gleichzeitig."""
+        """Gentle test of the source (playlist + a few KB), always only one at a time."""
         ch = c.channel_or_404(body.id)
         async with c.test_lock:
             r = await streamtest.check_stream(c.client, ch, probe=c.probe)
-        store.set_checks([(ch.id, r["ok"], r["error"], r["info"])])  # Offline-Markierung und Eigenschaften merken
+        store.set_checks([(ch.id, r["ok"], r["error"], r["info"])])  # remember the offline flag and properties
         return r
 
     @router.post("/api/online")
     def mark_online(body: IdBody):
-        """Der Sender hat tatsächlich gespielt (Browser oder Box): Offline-Markierung aufheben."""
+        """The channel actually played (browser or box): clear the offline flag."""
         c.channel_or_404(body.id)
         store.set_checks([(body.id, True, None)])
         return {"ok": True}
 
     @router.post("/api/testrun", status_code=202)
     async def testrun_start(body: IdsBody):
-        """Viele Sender im Hintergrund testen."""
+        """Test many channels in the background."""
         if batch.running:
             raise HTTPException(409, "Es läuft bereits ein Test")
         c.list_test_url = None

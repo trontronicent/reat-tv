@@ -1,4 +1,4 @@
-"""Eigene Live-Playlists mit Übergangsbild: je Sender und Profil ein `relay.Relay`, solange jemand ihn abruft."""
+"""Own live playlists with slate image: one `relay.Relay` per channel and profile, for as long as someone fetches it."""
 from __future__ import annotations
 
 import asyncio
@@ -20,7 +20,7 @@ class RelayHub:
     def __init__(self, planner: Planner, transcoder, client, background: Background, slate_bytes: bytes | None = None):
         self.planner, self.transcoder, self.client, self.background = planner, transcoder, client, background
         self.relays: dict[str, relay.Relay] = {}
-        self.bad: dict[str, float] = {}                      # Sender, die sich nicht vermitteln lassen: eine Weile durchreichen
+        self.bad: dict[str, float] = {}                      # channels that can't be relayed: pass through for a while
         self._slate = slate_bytes
 
     async def _slate_data(self) -> bytes | None:
@@ -35,7 +35,7 @@ class RelayHub:
         if rel.failed:
             log.warning("Slate playlist %s failed", key)
         if rel.failed and "-ai" in key:
-            self.planner.ai_bad[key[:12]] = time.monotonic()    # Modell-Pipeline ausgefallen: beim nächsten Mal Lanczos
+            self.planner.ai_bad[key[:12]] = time.monotonic()    # model pipeline failed: use Lanczos next time
         if self.relays.get(key) is rel:
             self.relays.pop(key, None)
 
@@ -57,14 +57,14 @@ class RelayHub:
             src = relay.HttpSource(self.client, ch.url, upstream_headers(ch), pick_variant)
         rel = relay.Relay(src, data)
         if not p.encodes and not await rel.step():
-            self.bad[ch.id] = time.monotonic()                  # verschlüsselt, fMP4 oder kein Live: wie bisher durchreichen
+            self.bad[ch.id] = time.monotonic()                  # encrypted, fMP4, or not live: pass through as before
             return None
         self.relays[key] = rel
         self.background.spawn(self._watch(key, rel))
         return rel
 
     async def playlist(self, ch: Channel, p, spec, pb) -> str | None:
-        """Playlist mit Übergangsbild für diesen Sender, oder None, wenn er sich so nicht ausliefern lässt."""
+        """Playlist with slate image for this channel, or None if it can't be delivered this way."""
         profile = upscale.profile_of(p, spec)
         key = f"{ch.id}-{profile}" if profile else ch.id
         rel = self.relays.get(key)
@@ -76,7 +76,7 @@ class RelayHub:
             if rel is None:
                 return None
         elif p.encodes and pb["encoder"]:
-            await asyncio.to_thread(self.transcoder.ensure, ch, pb["encoder"], spec, profile)   # hält den Job am Leben, startet ihn bei Ausfall neu
+            await asyncio.to_thread(self.transcoder.ensure, ch, pb["encoder"], spec, profile)   # keeps the job alive, restarts it on failure
         return rel.playlist(f"/relay/{key}/")
 
     def segment(self, key: str, seq: int) -> bytes | None:

@@ -21,7 +21,7 @@ log = logging.getLogger("epg")
 
 PLUTO_URL = "https://i.mjh.nz/PlutoTV/all.xml.gz"
 EPGSHARE_URL = "https://epgshare01.online/epgshare01/epg_ripper_{file}.xml.gz"
-# Ländercode -> Dateiname (nur Dateien, die es wirklich gibt; US1/CA1/RU1 liefern 404)
+# country code -> filename (only files that really exist; US1/CA1/RU1 return 404)
 COUNTRIES = {"at": "AT1", "au": "AU1", "br": "BR1", "ch": "CH1", "de": "DE1", "es": "ES1", "fr": "FR1",
              "it": "IT1", "nl": "NL1", "pl": "PL1", "tr": "TR1", "uk": "UK1", "us2": "US2"}
 LABELS = {"at": "Österreich", "au": "Australien", "br": "Brasilien", "ch": "Schweiz", "de": "Deutschland",
@@ -29,10 +29,10 @@ LABELS = {"at": "Österreich", "au": "Australien", "br": "Brasilien", "ch": "Sch
           "tr": "Türkei", "uk": "Großbritannien", "us2": "USA"}
 DEFAULT_COUNTRIES = ("de", "at", "ch")
 MAX_BYTES = 80 * 1024 * 1024
-PAST = 2 * 3600      # Sendungen ab jetzt - 2 h behalten
-FUTURE = 48 * 3600   # bis jetzt + 48 h
-COVER = 12 * 3600    # so viel ab jetzt muss eine Quelle für einen Sender haben, sonst darf die nächste es versuchen
-BUILT_IN = (("pluto", "Pluto TV"), ("epgshare", "epgshare01"))     # in dieser Reihenfolge, wenn nichts anderes gewählt ist
+PAST = 2 * 3600      # keep programmes from now - 2 h onward
+FUTURE = 48 * 3600   # up to now + 48 h
+COVER = 12 * 3600    # a source must have this much from now for a channel, otherwise the next one may try
+BUILT_IN = (("pluto", "Pluto TV"), ("epgshare", "epgshare01"))     # in this order, when nothing else is chosen
 
 
 class EpgError(Exception):
@@ -42,7 +42,7 @@ class EpgError(Exception):
 @dataclass(frozen=True)
 class Source:
     id: str
-    load: Callable[[list[Channel], int, int], tuple[dict[str, str], list[Programme]]]     # (Sender -> EPG-ID, Sendungen)
+    load: Callable[[list[Channel], int, int], tuple[dict[str, str], list[Programme]]]     # (channel -> EPG id, programmes)
 
 
 def write_limited(chunks: Iterable[bytes], dest: Path, max_bytes: int) -> None:
@@ -84,7 +84,7 @@ class EpgService:
         return {**self.db.status(), "running": self.running}
 
     def catalog(self, prefs: dict | None = None) -> list[dict]:
-        """Alle Quellen in der gewählten Reihenfolge. Eingebaute sind von sich aus an, neue Plugins aus."""
+        """All sources in the chosen order. Built-in ones are on by default, new plugins off."""
         prefs = prefs or {}
         found = epgplugins.discover(self.plugin_dir)
         rows = [{"id": i, "name": n, "kind": "built-in", "error": "", "enabled": True} for i, n in BUILT_IN]
@@ -96,7 +96,7 @@ class EpgService:
         return sorted(rows, key=lambda r: rank.get(r["id"], len(rank)))
 
     def link_plugin(self, name: str, prefs: dict | None = None) -> Plugin | None:
-        """Das Plugin zu `rktv-plugin`, wenn es eingeschaltet ist."""
+        """The plugin for `rktv-plugin`, if it's enabled."""
         on = {r["id"] for r in self.catalog(prefs) if r["enabled"]}
         return next((p for p in epgplugins.discover(self.plugin_dir)
                      if p.id == f"plugin:{name}" and p.id in on and p.kind == "python" and p.links), None)
@@ -146,16 +146,16 @@ class EpgService:
         return self.refresh(channels, countries, prefs)
 
     def refresh(self, channels: list[Channel], countries: list[str], prefs: dict | None = None) -> bool:
-        """Alle Quellen der Reihe nach laden. False, wenn schon ein Lauf aktiv ist.
-        Jede Quelle bekommt nur die Sender, für die die Quellen vor ihr zu wenig haben. Vorne gewinnt.
-        Ohne Sender (Liste noch nicht da) läuft nichts: Der leere Lauf gälte sonst 20 Stunden als frisch."""
+        """Load all sources in turn. False if a run is already active.
+        Each source only gets the channels for which the sources before it have too little. First wins.
+        Without channels (list not there yet) nothing runs: otherwise the empty run would count as fresh for 20 hours."""
         if not channels or not self._lock.acquire(blocking=False):
             return False
         self.running = True
         try:
             now = self.now()
             sources = self._sources(countries, prefs)
-            have: dict[str, int] = {}                          # Sender -> abgedeckte Sekunden der nächsten COVER
+            have: dict[str, int] = {}                          # channel id -> covered seconds of the next COVER
             for source in sources:
                 wanted = [ch for ch in channels if have.get(ch.id, 0) < COVER]
                 self._load(source, wanted, have, now)
@@ -166,7 +166,7 @@ class EpgService:
             self._lock.release()
 
     def _load(self, source: Source, wanted: list[Channel], have: dict[str, int], now: int) -> None:
-        if not wanted:                                         # nichts offen: gar nicht erst laden
+        if not wanted:                                         # nothing open: don't even load
             self.db.replace_source(source.id, {}, [])
             self.db.set_status(source.id, True, "", 0, self.now())
             return
@@ -179,11 +179,11 @@ class EpgService:
             self.db.replace_source(source.id, better, [p for p in rows if p.epg_id in kept])
             self.db.set_status(source.id, True, "", len(better), self.now())
             have.update({cid: covers[eid] for cid, eid in better.items()})
-        except Exception as e:  # eine kaputte Quelle darf die anderen nicht stoppen
+        except Exception as e:  # a broken source must not stop the others
             log.warning("EPG source %s failed: %s", source.id, type(e).__name__)
             msg = str(e) if isinstance(e, (EpgError, RuntimeError)) else f"{type(e).__name__}: {e}"
             self.db.set_failed(source.id, msg[:200], self.now())
-            for cid, seconds in self.db.coverage(source.id, now, now + COVER).items():     # ihre alten Daten gelten weiter
+            for cid, seconds in self.db.coverage(source.id, now, now + COVER).items():     # its old data still counts
                 have[cid] = max(have.get(cid, 0), seconds)
 
 

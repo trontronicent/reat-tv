@@ -1,18 +1,18 @@
-"""Kindprozesse (ffmpeg, Modell-Worker) sollen mit Reat TV enden, auch wenn es hart beendet wird.
+"""Child processes (ffmpeg, model worker) should end with Reat TV, even when it's killed hard.
 
-Unter Windows legt man dafür den eigenen Prozess in ein Job-Objekt mit "beim Schließen alle beenden". Alle später
-gestarteten Kindprozesse gehören dann dazu. Ohne dieses Objekt liefen sie nach einem Absturz oder Kill einfach weiter
-(und hielten Grafikkarte und Platte beschäftigt).
+On Windows you do this by putting your own process into a job object with "kill all on close". All child processes
+started later then belong to it. Without this object they'd simply keep running after a crash or kill (and keep the
+GPU and disk busy).
 """
 from __future__ import annotations
 
 import sys
 
-_job = None  # Handle muss offen bleiben, solange der Prozess lebt
+_job = None  # handle must stay open as long as the process lives
 
 
 def kill_children_on_exit() -> bool:
-    global _job  # noqa: PLW0603 (ein Job-Objekt je Prozess)
+    global _job  # noqa: PLW0603 (one job object per process)
     if sys.platform != "win32" or _job is not None:
         return False
     import ctypes

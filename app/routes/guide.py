@@ -1,4 +1,4 @@
-"""Programmdaten (EPG)."""
+"""Program guide data (EPG)."""
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -37,7 +37,7 @@ def build(c: Core) -> APIRouter:
         return epg.status()
 
     def source_rows() -> list[dict]:
-        """Die Quellen mit ihrem Stand. epgshare zählt je Land einzeln, hier wird es zusammengefasst."""
+        """The sources with their status. epgshare counts per country separately; here it's combined."""
         status = epg.status()["sources"]
         rows = epg.catalog(c.epg_prefs())
         for row in rows:
@@ -59,7 +59,7 @@ def build(c: Core) -> APIRouter:
         if any(rows[sid]["error"] for sid in body.enabled):
             raise HTTPException(400, "Plugin ist fehlerhaft")
         if any(rows[sid]["kind"] == "python" and not rows[sid]["enabled"] for sid in body.enabled):
-            c.require_this_pc(request)                     # eingeschaltet läuft sein Code hier
+            c.require_this_pc(request)                     # once enabled, its code runs here
         c.store.set_setting("epg_sources", {"order": body.order, "on": {sid: sid in body.enabled for sid in rows}})
         if not epg.running:
             c.start_epg_refresh()

@@ -1,17 +1,17 @@
-"""Vorposten: hält den öffentlichen Port, damit Plex einen Neustart der App übersteht.
+"""Outpost: holds the public port so Plex survives an app restart.
 
-    Handy, TV-Box, Plex --> Vorposten (Port 8200, alle Adressen) --> App (nur 127.0.0.1, Port 8201)
+    Phone, TV box, Plex --> outpost (port 8200, all addresses) --> app (127.0.0.1 only, port 8201)
 
-Bleibt bei Plex länger als etwa 10 s der Strom aus, gibt die Plex-App auf und der Server löscht die Sitzung; "Erneut
-versuchen" fragt dann eine tote Sitzung an, nur ein neues Abstimmen im EPG hilft. Darum läuft dieser Prozess getrennt von
-der App weiter: Reißt ein Tuner-Strom (`/auto/v<Nr>`) ab, bekommt Plex das Logo, bis die App wieder liefert. Mit echtem
-Plex gemessen: gleiche Sitzung, kein Fehler, sauberer Wechsel aufs Logo und zurück.
+If the stream stays down for more than about 10 s, the Plex app gives up and the server deletes the session; "retry"
+then asks for a dead session, and only a fresh tune in the EPG helps. That's why this process keeps running separately
+from the app: if a tuner stream (`/auto/v<num>`) drops, Plex gets the slate until the app delivers again. Measured
+against real Plex: same session, no error, clean switch to the slate and back.
 
-Alle anderen Anfragen werden durchgereicht, jede auf ihrer eigenen Verbindung ("Connection: close"): So geht keine
-Anfrage an den eingefügten Kopfzeilen vorbei. Die App erfährt über X-Reat-Client und X-Reat-Server, wer wo ankam
-(`access.BehindGateway`); was ein Client unter diesen Namen selbst schickt, wird entfernt.
+All other requests are forwarded, each on its own connection ("Connection: close"): that way no request bypasses the
+inserted headers. The app learns who arrived where via X-Reat-Client and X-Reat-Server (`access.BehindGateway`);
+anything a client sends under those names itself is stripped.
 
-Nur Standardbibliothek und klein halten: Ein Neustart dieses Prozesses trifft Plex, er soll also selten nötig sein.
+Standard library only, and kept small: a restart of this process hits Plex, so it should rarely be needed.
 """
 from __future__ import annotations
 
@@ -22,10 +22,10 @@ import sys
 from pathlib import Path
 
 CHUNK = 65536
-HOLD_SECONDS = 15.0               # so lange wartet eine normale Anfrage auf die App, bevor sie 503 bekommt
-SLATE_SECONDS = 2.0               # Laufzeit der Logo-Datei
-GIVE_UP_SECONDS = 180.0           # so lange ohne App: Tuner-Strom aufgeben
-ANSWER_SECONDS = 60.0             # länger braucht die App nicht bis zum Kopf der Antwort (Plex-Tuner wartet auf den ersten Block)
+HOLD_SECONDS = 15.0               # how long a normal request waits for the app before getting a 503
+SLATE_SECONDS = 2.0               # runtime of the slate file
+GIVE_UP_SECONDS = 180.0           # this long without the app: give up on the tuner stream
+ANSWER_SECONDS = 60.0             # the app never takes longer than this for the response head (Plex tuner waits for the first chunk)
 TUNER = re.compile(rb"^GET /auto/v\d+[^ ]* HTTP/1\.[01]\r\n")
 DROP = re.compile(rb"^(connection|proxy-connection|keep-alive|x-reat-[a-z]+):", re.I)
 STREAM_HEAD = (b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
@@ -37,7 +37,7 @@ log = logging.getLogger("gateway").info
 
 
 def rewrite_head(head: bytes, client: str, server: str) -> bytes:
-    """Anfragekopf für die App: Verbindung endet mit der Antwort, Adressen kommen von hier und nicht vom Client."""
+    """Request head for the app: the connection ends with the response, and addresses come from here, not the client."""
     lines = head[:-4].split(b"\r\n")
     keep = [ln for ln in lines[1:] if not DROP.match(ln)]
     extra = [b"Connection: close", b"X-Reat-Client: " + client.encode(), b"X-Reat-Server: " + server.encode()]
@@ -45,7 +45,7 @@ def rewrite_head(head: bytes, client: str, server: str) -> bytes:
 
 
 async def body_chunks(reader, chunked: bool):
-    """Nutzdaten der Antwort (uvicorn schickt Ströme chunked, Plex bekommt sie ohne)."""
+    """Response payload (uvicorn sends streams chunked, Plex gets them without)."""
     if not chunked:
         while True:
             data = await reader.read(CHUNK)
@@ -78,7 +78,7 @@ class Gateway:
         self._slate: bytes | None = None
 
     def slate(self) -> bytes:
-        """Logo-Datei der App (MPEG-TS). Fehlt sie, bleibt der Strom kurz still, die Verbindung aber offen."""
+        """The app's slate file (MPEG-TS). If it's missing, the stream stays briefly silent but the connection stays open."""
         if not self._slate and self.slate_file:
             try:
                 self._slate = Path(self.slate_file()).read_bytes()
@@ -103,7 +103,7 @@ class Gateway:
             else:
                 await self.forward(out, reader, writer)
         except (OSError, EOFError, asyncio.IncompleteReadError, ConnectionError):
-            pass                                                # der Client ist weg
+            pass                                                # the client is gone
         finally:
             close(writer)
 
@@ -141,7 +141,7 @@ class Gateway:
 
     # ---- Tuner-Strom
     async def open_stream(self, head: bytes):
-        """-> (reader, writer, Antwortkopf). Eine Ausnahme heißt: die App ist nicht da."""
+        """-> (reader, writer, response head). An exception means: the app isn't there."""
         app_r, app_w = await self.connect()
         try:
             app_w.write(head)
@@ -154,7 +154,7 @@ class Gateway:
 
     async def tuner(self, head: bytes, reader, writer) -> None:
         stream = asyncio.ensure_future(self._tuner(head, writer))
-        gone = asyncio.ensure_future(reader.read(1))            # Plex schließt: die App muss es erfahren (Tuner, ffmpeg)
+        gone = asyncio.ensure_future(reader.read(1))            # Plex closes: the app needs to know (tuner, ffmpeg)
         try:
             await asyncio.wait({stream, gone}, return_when=asyncio.FIRST_COMPLETED)
         finally:
@@ -166,18 +166,18 @@ class Gateway:
 
     async def _tuner(self, head: bytes, writer) -> None:
         loop = asyncio.get_running_loop()
-        started, lost_at = False, None                          # started: Plex hat den Kopf; lost_at: seit wann fehlt die App
+        started, lost_at = False, None                          # started: Plex has the head; lost_at: since when the app is missing
         while True:
             attempt = asyncio.ensure_future(self.open_stream(head))
             try:
                 while not attempt.done():
-                    if started:                                 # Logo läuft, solange neu verbunden wird
+                    if started:                                 # the slate keeps playing while reconnecting
                         writer.write(self.slate())
                         await writer.drain()
                     await asyncio.wait({attempt}, timeout=self.slate_seconds if started else 0.2)
                 app_r, app_w, answer = attempt.result()
             except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError):
-                if not started:                                 # App startet gerade neu: Plex soll den Strom trotzdem behalten
+                if not started:                                 # app is currently restarting: Plex should keep the stream anyway
                     log("app unreachable, sending slate")
                     writer.write(STREAM_HEAD)
                     started = True
@@ -193,7 +193,7 @@ class Gateway:
                 attempt.cancel()
             try:
                 if b" 200 " not in answer.split(b"\r\n", 1)[0] + b" ":
-                    if not started:                             # z. B. 503 "Alle Tuner belegt": Plex muss das sehen
+                    if not started:                             # e.g. 503 "all tuners busy": Plex needs to see that
                         writer.write(answer)
                         await self.copy(app_r, writer)
                     return

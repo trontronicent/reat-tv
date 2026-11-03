@@ -1,4 +1,4 @@
-"""Senderbestand: aktuelle Playlist, Favoriten und laufende Sender, die einen Listenwechsel überstehen müssen."""
+"""Channel inventory: the current playlist, favorites, and running channels that must survive a list switch."""
 from __future__ import annotations
 
 import dataclasses
@@ -7,14 +7,14 @@ import time
 from app.playlist import Channel, Playlist
 from app.store import Store
 
-ACTIVE_TTL = 1800  # So lange (Sekunden ohne Abruf) bleibt ein laufender Sender auch nach einem Listenwechsel auflösbar
+ACTIVE_TTL = 1800  # this long (seconds without a fetch) a running channel stays resolvable even after a list switch
 FIELDS = {f.name for f in dataclasses.fields(Channel)}
 
 
 class ChannelBook:
     def __init__(self, store: Store, playlist: Playlist):
         self.store, self.playlist = store, playlist
-        self.active: dict[str, tuple[Channel, float]] = {}   # Sender mit laufendem Stream: Id -> (Sender, letzter Abruf)
+        self.active: dict[str, tuple[Channel, float]] = {}   # channels with a running stream: id -> (channel, last fetch)
 
     def favorite(self, cid: str) -> Channel | None:
         meta = self.store.favorite_channel(cid)
@@ -30,8 +30,8 @@ class ChannelBook:
             self.active.pop(cid, None)
 
     def lookup(self, cid: str | None) -> Channel | None:
-        """Sender zur Id: aus der aktuellen Playlist, sonst aus den Favoriten oder von einem laufenden Stream.
-        So überstehen Favoriten und laufende Streams einen Wechsel der Playlist."""
+        """Channel for the id: from the current playlist, otherwise from favorites or a running stream.
+        This way favorites and running streams survive a playlist switch."""
         if not cid:
             return None
         ch = self.playlist.get(cid) or self.favorite(cid)
@@ -41,7 +41,7 @@ class ChannelBook:
         return ch.preferred() if ch else None
 
     def kept(self) -> list[Channel]:
-        """Favoriten und laufende Sender, die in der aktuellen Playlist fehlen."""
+        """Favorites and running channels missing from the current playlist."""
         out: dict[str, Channel] = {}
         for cid in self.store.favorites() + list(self.active):
             if self.playlist.get(cid) is None and cid not in out and (ch := self.lookup(cid)) is not None:
@@ -53,7 +53,7 @@ class ChannelBook:
 
     def sync_favorites(self) -> None:
         by_url = {c.url: c.id for c in self.playlist.channels}
-        for cid in self.store.favorites():                 # gleiche Adresse, neue ID (rktv-plugin kam dazu)
+        for cid in self.store.favorites():                 # same URL, new id (rktv-plugin was added)
             meta = self.store.favorite_channel(cid) or {}
             new = by_url.get(meta.get("url"))
             if new and new != cid:
@@ -62,7 +62,7 @@ class ChannelBook:
         self.store.sync_favorites({c.id: c.as_dict() for c in self.playlist.channels if c.id in favs})
 
     def numbered(self) -> list[tuple[int, Channel]]:
-        """Favoriten mit ihrer festen Plex-Nummer."""
+        """Favorites with their fixed Plex number."""
         chans = [c for cid in self.store.favorites() if (c := self.lookup(cid)) is not None]
         nums = self.store.plex_numbers([c.id for c in chans])
         return [(nums[c.id], c) for c in chans]
@@ -77,8 +77,8 @@ class ChannelBook:
                "favorite": c.id in pos, "renamed": store.is_renamed(c.id),
                "fav_pos": pos.get(c.id)}
         off = store.offline_info(c.id)
-        if off:  # nur wenn offline, damit die Liste klein bleibt
+        if off:  # only if offline, to keep the payload small
             out.update(offline=True, offline_msg=off["error"])
-        if info := store.info_for(c.id):  # nur für getestete Sender
+        if info := store.info_for(c.id):  # only for tested channels
             out["info"] = info
         return out

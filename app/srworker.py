@@ -1,9 +1,9 @@
-"""Hochrechnen mit einem Real-ESRGAN-Modell (kompakte Variante realesr-general-x4v3) auf der Grafikkarte.
+"""Upscaling with a Real-ESRGAN model (compact variant realesr-general-x4v3) on the GPU.
 
-Eigenständiges Skript, das in einer Python-Umgebung mit PyTorch läuft (nicht in der von Reat TV):
+Standalone script that runs in a Python environment with PyTorch (not in Reat TV's own):
     python srworker.py --model <pth> --in 1024x576 --out 1920x1080
-Es liest rohe RGB24-Bilder der Größe --in von stdin und schreibt rohe yuv420p-Bilder der Größe --out nach stdout,
-bis stdin zu Ende ist. `--selftest` lädt das Modell, rechnet ein Testbild und beendet sich mit 0, wenn alles geht.
+It reads raw RGB24 images of size --in from stdin and writes raw yuv420p images of size --out to stdout,
+until stdin ends. `--selftest` loads the model, processes a test image, and exits with 0 if everything works.
 """
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ def main() -> int:
         print("no CUDA GPU", file=sys.stderr)
         return 2
 
-    class SRVGGNetCompact(nn.Module):  # Architektur von realesr-general-x4v3 (wie in Real-ESRGAN)
+    class SRVGGNetCompact(nn.Module):  # architecture of realesr-general-x4v3 (as in Real-ESRGAN)
         def __init__(self, num_in_ch=3, num_out_ch=3, num_feat=64, num_conv=32, upscale=4):
             super().__init__()
             self.upscale = upscale
@@ -61,7 +61,7 @@ def main() -> int:
     ow, oh = parse_size(args.dst)
     in_bytes = iw * ih * 3
 
-    # BT.709, begrenzter Bereich (Y 16-235, UV 16-240): so, wie der Encoder es für HD erwartet
+    # BT.709, limited range (Y 16-235, UV 16-240): as the encoder expects it for HD
     m = torch.tensor([[0.2126, 0.7152, 0.0722], [-0.1146, -0.3854, 0.5], [0.5, -0.4542, -0.0458]], device=dev)
 
     @torch.no_grad()
@@ -84,9 +84,9 @@ def main() -> int:
         print("ok" if ok else "wrong size")
         return 0 if ok else 3
 
-    # Ein Lese-Thread nimmt Bilder entgegen, solange der Encoder noch nicht abnimmt (er sondiert beim Start zuerst den
-    # Ton, der vom selben Decoder kommt). Ohne diesen Puffer staut sich alles zurück bis in den Decoder, und der
-    # Ton, auf den der Encoder wartet, käme nie an.
+    # A reader thread accepts frames while the encoder isn't yet consuming them (at startup it probes the audio
+    # first, which comes from the same decoder). Without this buffer everything backs up all the way into the
+    # decoder, and the audio the encoder is waiting for would never arrive.
     import queue
     import threading
     frames: queue.Queue[bytes | None] = queue.Queue(maxsize=max(8, int(200e6 // in_bytes)))

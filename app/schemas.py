@@ -1,4 +1,4 @@
-"""Anfragekörper der HTTP-Schnittstelle."""
+"""Request bodies of the HTTP interface."""
 from __future__ import annotations
 
 from pydantic import BaseModel
@@ -46,7 +46,7 @@ class ModeBody(BaseModel):
 
 
 class PlexAddressBody(BaseModel):
-    ip: str = ""          # leer = automatisch
+    ip: str = ""          # empty = automatic
 
 
 class NetworkBody(BaseModel):

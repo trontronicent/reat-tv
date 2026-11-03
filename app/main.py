@@ -1,4 +1,4 @@
-"""Die FastAPI-App: Dienste verdrahten (`core`), Router einhängen, Hintergrundarbeit starten."""
+"""The FastAPI app: wire up services (`core`), mount routers, start background work."""
 from __future__ import annotations
 
 import asyncio
@@ -24,8 +24,8 @@ log = logging.getLogger("reat-tv")
 
 
 class RevalidatedStatic(StaticFiles):
-    """Der Browser fragt bei jedem Laden kurz nach (ETag), statt Oberflächen-Dateien nach eigenem Ermessen tagelang
-    zu behalten: sonst zeigt ein Handy nach einer Änderung neues HTML mit altem CSS."""
+    """The browser does a short check on every load (ETag) instead of keeping UI files for days at its own discretion:
+    otherwise a phone would show new HTML with old CSS after a change."""
 
     async def get_response(self, path, scope):
         r = await super().get_response(path, scope)
@@ -50,7 +50,8 @@ def start_background(c: Core) -> None:
 
     def link_renewed(cid: str, restart: bool) -> None:
         c.book.sync_favorites()
-        if restart:                                        # die alte Adresse läuft ab: Beim nächsten Abruf startet er mit der neuen
+        if restart:                                        # the old URL is expiring: it'll start with the new one on the next fetch
+            c.relays.close_channel(cid)
             c.transcoder.stop_channel(cid)
 
     links = Links(c.playlist, lambda name: c.epg.link_plugin(name, c.epg_prefs()), c.epg.work_dir, link_renewed)
@@ -73,7 +74,7 @@ def start_background(c: Core) -> None:
 
 
 def create_app(settings: Settings, **services) -> FastAPI:
-    """`services` ersetzen einzelne Dienste (siehe `build_core`)."""
+    """`services` replace individual services (see `build_core`)."""
     c = build_core(settings, **services)
 
     @contextlib.asynccontextmanager
@@ -94,14 +95,14 @@ def create_app(settings: Settings, **services) -> FastAPI:
     app = FastAPI(title="Reat TV", version=VERSION, lifespan=lifespan)
     app.add_middleware(logsetup.RequestLog)
     app.add_middleware(stats.Bound, meter=c.meter)
-    # Der Cast-Receiver auf der Box ist eine Web-App: ohne CORS darf er Playlists/Segmente nicht lesen.
+    # The cast receiver on the box is a web app: without CORS it can't read playlists/segments.
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET", "HEAD", "OPTIONS"], allow_headers=["*"])
-    # Zugang pro Netzwerk (Einstellungen): als äußerste Schicht, damit gesperrte Anfragen nichts von der App sehen
+    # Per-network access (settings): as the outermost layer, so blocked requests never see anything of the app
     app.add_middleware(access.AccessMiddleware, get_rules=lambda: c.store.get_setting("networks") or {}, get_networks=c.net_provider)
 
     @app.exception_handler(HTTPException)
     async def logged_http_exception(request: Request, exc: HTTPException):
-        if exc.status_code >= 500:                         # (502 und 503 gehören dazu: tote Quelle, belegte Tuner)
+        if exc.status_code >= 500:                         # (502 and 503 fall under this: dead source, busy tuners)
             log.warning("%s %s: %s", request.method, request.url.path, logsetup.mask(logsetup.english(str(exc.detail))))
         return await http_exception_handler(request, exc)
 

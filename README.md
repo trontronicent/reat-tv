@@ -138,6 +138,7 @@ def fetch(ctx):
 | `ctx.channels` | The channels still without data, with `id`, `name`, `tvg_id`, `url`, `country`, `group` |
 | `ctx.start`, `ctx.stop` | The time window in seconds since 1970 |
 | `ctx.get_text(url, headers)`, `ctx.get_json(url, headers)` | Fetch a page |
+| `ctx.log.debug/info/warning/error("text %s", arg)` | Write to the Reat TV log as `[plugin-file-name] text` at that level (a plain `print` shows up at debug level) |
 | `ctx.programme(channel, title, start, stop, desc, category)` | One programme. `channel` is our id, the `tvg-id` or the name. Times are seconds, ISO text or `datetime`. `stop` is optional |
 
 A plugin runs in its own process and is stopped after 2 minutes or 80 MB of output, so it cannot block the app. Files starting with `_` are ignored.

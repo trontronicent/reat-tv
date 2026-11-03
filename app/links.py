@@ -1,7 +1,7 @@
-"""Stream-Adressen, die ablaufen: Ein Plugin holt die neue, sie landet in der lokalen Liste.
+"""Stream links that expire: a plugin fetches the new one, which lands in the local list.
 
-Ein Sender nutzt das mit `rktv-plugin` und `rktv-origin` in seiner #EXTINF-Zeile. Nur eingeschaltete Plugins laufen, und nur
-lokale Listen werden geändert. Reicht das Plugin ein Ablaufdatum mit, wird rechtzeitig davor erneuert, sonst alle 30 Minuten.
+A channel opts into this via `rktv-plugin` and `rktv-origin` in its #EXTINF line. Only enabled plugins run, and only
+local lists are modified. If the plugin supplies an expiry date, it's renewed shortly before that, otherwise every 30 minutes.
 """
 from __future__ import annotations
 
@@ -16,13 +16,13 @@ from app.epgplugins import Plugin
 from app.playlist import Channel, Playlist, is_web
 
 log = logging.getLogger("reat-tv")
-MARGIN = 300       # so viele Sekunden vor dem Ablauf wird erneuert
-RETRY = 300        # nach einem Versuch frühestens wieder
-EVERY = 1800       # ohne Ablaufdatum: so oft
+MARGIN = 300       # renew this many seconds before expiry
+RETRY = 300        # after an attempt, not sooner than this
+EVERY = 1800       # without an expiry date: how often
 
 
 def write_link(path: str, old: str, new: str) -> None:
-    """Die Adresse in der Datei ersetzen, alles andere bleibt Byte für Byte (auch im Fehlerfall: erst fertig schreiben, dann tauschen)."""
+    """Replace the address in the file, everything else stays byte-for-byte (even on failure: write fully first, then swap)."""
     data = Path(path).read_bytes()
     lines = data.split(b"\n")
     target = old.encode("utf-8")
@@ -42,7 +42,7 @@ class Links:
         self.playlist, self.find, self.work_dir, self.renewed, self.clock = playlist, find, work_dir, renewed, clock
         self.checked: dict[str, float] = {}
         self.expires: dict[str, int | None] = {}
-        self.missing: set[str] = set()          # schon gemeldete Plugins (die Meldung soll nicht jede Minute kommen)
+        self.missing: set[str] = set()          # plugins already reported (the warning shouldn't repeat every minute)
 
     def due(self, ch: Channel) -> bool:
         now, checked = self.clock(), self.checked.get(ch.id)
@@ -73,7 +73,7 @@ class Links:
             if url == ch.url:
                 return
             write_link(self.playlist.url, ch.url, url)
-        except Exception as e:  # die alte Adresse bleibt stehen, der nächste Versuch kommt von selbst
+        except Exception as e:  # the old address stays in place, the next attempt comes on its own
             log.warning("Link plugin %s failed for %s: %s", ch.plugin, ch.name, type(e).__name__)
             return
         self.playlist.refresh(force=True)

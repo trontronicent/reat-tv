@@ -12,9 +12,9 @@ class Store:
     def __init__(self, path: Path | str):
         self.path = Path(path)
         self._lock = threading.RLock()
-        # fav_meta: Sender-Daten der Favoriten, damit sie einen Playlist-Wechsel überleben
-        # offline: Sender, deren letzter Test fehlschlug: Id -> {"t": Unix-Zeit, "error": Meldung}
-        # plex_nums: feste Sendernummern für Plex (Id -> Nummer), werden nie neu vergeben
+        # fav_meta: channel data of the favorites, so they survive a playlist change
+        # offline: channels whose last test failed: id -> {"t": unix time, "error": message}
+        # plex_nums: fixed channel numbers for Plex (id -> number), never reassigned
         self._d: dict = {"favorites": [], "fav_meta": {}, "names": {}, "settings": {}, "defaults": {},
                          "overrides": {}, "offline": {}, "plex_nums": {}}
         if self.path.exists():
@@ -22,13 +22,13 @@ class Store:
                 loaded = json.loads(self.path.read_text(encoding="utf-8"))
                 if isinstance(loaded, dict):
                     self._d.update(loaded)
-            except (OSError, ValueError) as e:                  # kaputt: nicht beim nächsten Speichern überschreiben
+            except (OSError, ValueError) as e:                  # broken: don't overwrite it on the next save
                 logging.getLogger("store").error("%s unreadable, moved aside: %s", self.path, type(e).__name__)
                 try:
                     os.replace(self.path, self.path.with_suffix(".defekt.json"))
                 except OSError:
                     pass
-        # Stream-Eigenschaften aller getesteten Sender: eigene Datei, damit store.json klein bleibt
+        # stream properties of all tested channels: separate file, so store.json stays small
         self.info_path = self.path.with_name("stream_info.json")
         self._info: dict[str, dict] = {}
         if self.info_path.exists():
@@ -50,7 +50,7 @@ class Store:
         tmp.write_text(json.dumps(self._d, ensure_ascii=False, indent=1), encoding="utf-8")
         os.replace(tmp, self.path)
 
-    # Favoriten
+    # favorites
     def is_favorite(self, cid: str) -> bool:
         return cid in self._d["favorites"]
 
@@ -61,7 +61,7 @@ class Store:
         with self._lock:
             favs = self._d["favorites"]
             if on and cid not in favs:
-                favs.append(cid)  # neue Favoriten kommen ans Ende der eigenen Reihenfolge
+                favs.append(cid)  # new favorites go to the end of the custom order
             elif not on and cid in favs:
                 favs.remove(cid)
             if on and channel:
@@ -71,13 +71,13 @@ class Store:
             self._save()
 
     def favorite_channel(self, cid: str) -> dict | None:
-        """Gespeicherte Sender-Daten eines Favoriten (auch wenn die aktuelle Playlist ihn nicht mehr kennt)."""
+        """Stored channel data of a favorite (even if the current playlist no longer knows it)."""
         meta = self._d["fav_meta"].get(cid)
         return dict(meta) if meta and cid in self._d["favorites"] else None
 
     def sync_favorites(self, current: dict[str, dict]) -> None:
-        """Gespeicherte Daten der Favoriten mit der aktuellen Playlist abgleichen (Logo, Gruppe …).
-        Favoriten, die dort fehlen, behalten ihre alten Daten."""
+        """Reconcile stored favorite data with the current playlist (logo, group, ...).
+        Favorites missing there keep their old data."""
         with self._lock:
             changed = False
             for cid in self._d["favorites"]:
@@ -88,7 +88,7 @@ class Store:
                 self._save()
 
     def move_favorite(self, old: str, new: str) -> None:
-        """Ein Favorit hat eine neue ID bekommen: Platz, Plex-Nummer und eigener Name ziehen mit um."""
+        """A favorite got a new id: its position, Plex number, and custom name move along with it."""
         with self._lock:
             favs = self._d["favorites"]
             if old not in favs or new in favs:
@@ -101,8 +101,8 @@ class Store:
             self._save()
 
     def set_favorite_order(self, ids: list[str]) -> None:
-        """Eigene Reihenfolge setzen. Nicht genannte Favoriten werden hinten angehängt,
-        unbekannte oder doppelte IDs ignoriert."""
+        """Set a custom order. Favorites not listed are appended at the end,
+        unknown or duplicate ids are ignored."""
         with self._lock:
             current = set(self._d["favorites"])
             ordered: list[str] = []
@@ -113,9 +113,9 @@ class Store:
             self._d["favorites"] = ordered
             self._save()
 
-    # Sendernummern für Plex: einmal vergeben, bleiben sie stabil (Plex merkt sich Sender und Programm über die Nummer)
+    # channel numbers for Plex: once assigned, they stay stable (Plex tracks channel and program by the number)
     def plex_numbers(self, cids: list[str]) -> dict[str, int]:
-        """Nummern der genannten Sender; neue Sender bekommen die nächste freie Nummer (in der Reihenfolge der Liste)."""
+        """Numbers of the given channels; new channels get the next free number (in the order of the list)."""
         with self._lock:
             nums = self._d["plex_nums"]
             changed = False
@@ -127,17 +127,17 @@ class Store:
                 self._save()
             return {cid: nums[cid] for cid in cids}
 
-    # Offline-Markierung (Ergebnis des Stream-Tests; ein Erfolg hebt sie wieder auf)
+    # offline marker (result of the stream test; a success clears it again)
     def offline_info(self, cid: str) -> dict | None:
         return self._d["offline"].get(cid)
 
     def info_for(self, cid: str) -> dict | None:
-        """Eigenschaften des Streams (Auflösung, Bitraten, Codecs) aus dem letzten erfolgreichen Test."""
+        """Stream properties (resolution, bitrates, codecs) from the last successful test."""
         return self._info.get(cid)
 
     def set_checks(self, results: list[tuple]) -> None:
-        """Testergebnisse (Id, ok, Fehlermeldung[, Eigenschaften]) übernehmen, mit je einem Speichern.
-        Ein Erfolg hebt die Offline-Markierung auf; ein Fehlschlag verwirft veraltete Eigenschaften."""
+        """Apply test results (id, ok, error message[, properties]), with at most one save each.
+        A success clears the offline marker; a failure drops stale properties."""
         with self._lock:
             changed = info_changed = False
             for cid, ok, error, *rest in results:
@@ -156,7 +156,7 @@ class Store:
             if info_changed:
                 self._save_info()
 
-    # Anzeigenamen
+    # display names
     def display_name(self, cid: str, original: str) -> str:
         return self._d["names"].get(cid) or original
 
@@ -172,7 +172,7 @@ class Store:
                 self._d["names"].pop(cid, None)
             self._save()
 
-    # Allgemeine Einstellungen
+    # general settings
     def get_setting(self, key: str, default=None):
         return self._d["settings"].get(key, default)
 
@@ -181,7 +181,7 @@ class Store:
             self._d["settings"][key] = value
             self._save()
 
-    # Wiedergabe (Modus/Encoder): globaler Standard + Override pro Sender
+    # playback (mode/encoder): global default + per-channel override
     def set_defaults(self, mode: str | None = None, encoder: str | None = None) -> None:
         with self._lock:
             if mode is not None:

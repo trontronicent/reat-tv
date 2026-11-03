@@ -1,12 +1,12 @@
-"""HLS-Vermittler mit Übergangsbild.
+"""HLS relay with slate image.
 
-Statt dem Player die Playlist der Quelle zu geben, baut Reat TV eine eigene Live-Playlist: Sie beginnt mit dem Logo
-(Übergangsstücke) und schaltet auf die echten Abschnitte um, sobald die schon bei uns liegen. Die Abschnitte der Quelle
-holt der Server vorab und liefert sie dann aus dem Speicher: Startschwächen der Quelle (langsamer erster Abschnitt,
-Pause bis zum nächsten) sieht der Player nicht mehr. Kommt später einmal nichts mehr nach, läuft wieder das Logo,
-bis die Quelle zurück ist. Der Wechsel steht jeweils als Discontinuity in der Playlist.
+Instead of handing the player the source's playlist, Reat TV builds its own live playlist: it starts with the logo
+(slate segments) and switches to the real segments once they're already on our side. The server prefetches the
+source's segments and serves them from memory: the player no longer sees the source's startup weaknesses (slow
+first segment, pause until the next one). If nothing more comes later, the logo runs again until the source is
+back. Each switch is marked as a discontinuity in the playlist.
 
-Bei Quellen, die so nicht gehen (verschlüsselt, fMP4, kein Live), bleibt es beim bisherigen Durchreichen.
+For sources that don't work this way (encrypted, fMP4, not live), it stays with the previous pass-through.
 """
 from __future__ import annotations
 
@@ -19,12 +19,12 @@ from dataclasses import dataclass
 from urllib.parse import urljoin
 
 EXTINF_RE = re.compile(r"#EXTINF:([\d.]+)")
-INITIAL_SLATES = 2        # so viele Übergangsstücke (je 2 s) stehen von Anfang an in der Playlist
-LEAD = 5.0                # echte Abschnitte werden angehängt, wenn der Vorlauf unter diese Sekundenzahl fällt
-SLATE_AT = 2.5            # und das Logo kommt erst, wenn der Vorlauf unter dies fällt und kein Abschnitt bereitliegt
-LIVE_EDGE = 3             # beim Start zählen nur die letzten Abschnitte der Quelle
-WINDOW = 8                # Einträge in der Playlist
-HISTORY = 12              # so viele zuletzt angebotene Abschnitte bleiben noch abrufbar
+INITIAL_SLATES = 2        # this many slate segments (2 s each) are in the playlist from the start
+LEAD = 5.0                # real segments are appended once the lead time drops below this many seconds
+SLATE_AT = 2.5            # and the logo only kicks in once the lead time drops below this and no segment is ready
+LIVE_EDGE = 3             # at startup, only the source's most recent segments count
+WINDOW = 8                # entries in the playlist
+HISTORY = 12              # this many most recently served segments stay fetchable
 POLL = 1.0
 IDLE_SECONDS = 30
 MAX_FAILS = 2
@@ -32,7 +32,7 @@ MAX_FAILS = 2
 
 @dataclass
 class Seg:
-    id: str                 # Adresse (URL oder Dateiname) bei der Quelle
+    id: str                 # address (URL or filename) at the source
     dur: float
 
 
@@ -46,7 +46,7 @@ class Entry:
 
 
 def parse_media(text: str, base: str) -> list[Seg] | None:
-    """Abschnitte einer Live-Medienplaylist. None, wenn sie sich so nicht vermitteln lässt (verschlüsselt, fMP4, VOD, leer)."""
+    """Segments of a live media playlist. None if it can't be relayed this way (encrypted, fMP4, VOD, empty)."""
     if "#EXT-X-STREAM-INF" in text or "#EXT-X-KEY" in text or "#EXT-X-MAP" in text or "#EXT-X-ENDLIST" in text:
         return None
     out: list[Seg] = []
@@ -71,7 +71,7 @@ class Relay:
         self.next_seq = 0
         self.disc_dropped = 0
         self.t0: float | None = None
-        self.appended = 0.0             # Sekunden, die wir dem Player insgesamt angeboten haben
+        self.appended = 0.0             # seconds we've offered the player in total
         self.seen: set[str] = set()
         self.queue: deque[Seg] = deque()
         self.cache: dict[str, bytes] = {}
@@ -80,19 +80,19 @@ class Relay:
         self.target = 2
         self.last_used = clock()
         self.closed = False
-        self.failed = False             # die eigene ffmpeg-Quelle ist ausgefallen, ohne dass etwas ankam
+        self.failed = False             # our own ffmpeg source died without anything arriving
         self.first = True
 
-    # ---- Quelle abfragen
+    # ---- query the source
     async def step(self) -> bool:
-        """Playlist der Quelle lesen und neue Abschnitte vorab laden. False, wenn die Quelle nicht vermittelbar ist."""
+        """Read the source's playlist and prefetch new segments. False if the source can't be relayed."""
         segs = await self.source.segments()
         if segs is None:
             return False
         fresh = [s for s in segs if s.id not in self.seen]
         if self.first:
             self.first = False
-            self.seen.update(s.id for s in fresh[:-LIVE_EDGE])      # alter Rückstand überspringen
+            self.seen.update(s.id for s in fresh[:-LIVE_EDGE])      # skip old backlog
             fresh = fresh[-LIVE_EDGE:]
         for s in fresh:
             self.seen.add(s.id)
@@ -115,18 +115,19 @@ class Relay:
             if s.id in self.cache:
                 return s
             task = self.tasks.get(s.id)
-            if task is not None and task.done():            # Download fertig, aber ohne Daten: Abschnitt auslassen
+            if task is not None and task.done():            # download finished but no data: skip this segment
                 self.queue.popleft()
                 self.tasks.pop(s.id, None)
                 continue
             return None
         return None
 
-    # ---- Playlist fortschreiben
+    # ---- extend the playlist
     def _append(self, kind: str, dur: float, seg_id: str | None = None) -> None:
         prev = self.entries[-1] if self.entries else None
-        # Jedes Logo-Stück beginnt mit denselben Zeitstempeln (es ist immer dieselbe Datei): also auch zwischen zwei Logo-Stücken
-        # eine Unterbrechung, sonst überlappen sie auf der Zeitachse und der Player verbiegt den Ton (halbe Tonhöhe, doppelte Länge)
+        # Every slate piece starts with the same timestamps (it's always the same file): so a discontinuity goes
+        # between two slate pieces too, otherwise they overlap on the timeline and the player warps the audio
+        # (half pitch, double length)
         e = Entry(self.next_seq, dur, kind, seg_id, disc=prev is not None and (prev.kind != kind or kind == "slate"))
         self.next_seq += 1
         self.appended += dur
@@ -160,7 +161,7 @@ class Relay:
             else:
                 break
 
-    # ---- Auslieferung
+    # ---- delivery
     def playlist(self, prefix: str = "") -> str:
         self.last_used = self.clock()
         self._advance()
@@ -185,7 +186,7 @@ class Relay:
             t.cancel()
 
     async def run(self) -> None:
-        """Hintergrundschleife: Quelle regelmäßig abfragen, bis lange niemand mehr zuschaut."""
+        """Background loop: poll the source regularly until nobody has watched for a while."""
         misses, dead = 0, 0
         while not self.closed and self.clock() - self.last_used < IDLE_SECONDS:
             try:
@@ -196,17 +197,17 @@ class Relay:
             alive = getattr(self.source, "alive", None)
             nothing = not self.seen or (not self.queue and not self.cache)
             dead = dead + 1 if alive is not None and not alive() and nothing else 0
-            if dead >= 3:                  # eigener ffmpeg tot und nie etwas geliefert: Aufgeben, neu anfangen lassen
+            if dead >= 3:                  # our own ffmpeg died and never delivered anything: give up, let it restart
                 self.failed = True
                 break
             await asyncio.sleep(POLL)
         self.close()
 
 
-# ---- Quellen
+# ---- sources
 
 class HttpSource:
-    """Eine HLS-Quelle im Netz. Ein Master-Playlist wird einmal auf die beste Stufe aufgelöst."""
+    """An HLS source on the network. A master playlist is resolved to the best variant once."""
 
     def __init__(self, client, url: str, headers: dict, pick_variant):
         self.client, self.url, self.headers, self.pick = client, url, headers, pick_variant
@@ -217,7 +218,7 @@ class HttpSource:
         return r if r.status_code == 200 else None
 
     async def segments(self) -> list[Seg] | None:
-        """Abschnitte; None nur beim ersten Mal, wenn sich die Quelle nicht vermitteln lässt; später [] bei Aussetzern."""
+        """Segments; None only on the first call if the source can't be relayed; later [] on dropouts."""
         first = self.media_url is None
         if first:
             r = await self._get(self.url)
@@ -249,7 +250,7 @@ class HttpSource:
 
 
 class LocalSource:
-    """Die eigene ffmpeg-Ausgabe (Hochrechnung, Neukodieren): Playlist als Text, Abschnitte als Dateien."""
+    """Our own ffmpeg output (upscaling, re-encoding): playlist as text, segments as files."""
 
     def __init__(self, read_playlist, read_file, alive=None):
         self.read_playlist, self.read_file, self.alive = read_playlist, read_file, alive

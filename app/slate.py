@@ -1,11 +1,12 @@
-"""Übergangsbild: das Reat-TV-Logo, solange ein Sender noch nicht stabil ausgeliefert wird.
+"""Slate image: the Reat TV logo, while a channel isn't yet being delivered stably.
 
-Ein kurzes MPEG-TS-Stück (2 s, 1280x720, 25 Bilder/s, H.264 + stiller AAC-Ton), einmal erzeugt und in `data/` abgelegt.
-Es lässt sich beliebig oft hintereinander abspielen, wenn man dazwischen eine Unterbrechung (Discontinuity) setzt.
+A short MPEG-TS clip (2 s, 1280x720, 25 fps, H.264 + silent AAC audio), generated once and stored in
+`data/`. It can be played back any number of times in a row, as long as a discontinuity is inserted
+between plays.
 
-Kodiert ist es als Halbbilder (interlaced, MBAFF): Chrome bricht beim Wechsel von einem progressiven Stück auf einen
-Halbbild-Sender (kabel eins, 1080i) mit einem Dekodierfehler ab, umgekehrt (Halbbild-Logo, dann progressiv oder Halbbild)
-geht es. Bei einem stehenden Bild sieht man keinen Unterschied.
+It's encoded as interlaced frames (MBAFF): Chrome aborts with a decode error when switching from a
+progressive clip to an interlaced channel (kabel eins, 1080i); the other way around (interlaced logo,
+then progressive or interlaced) works fine. On a still image you can't see the difference anyway.
 """
 from __future__ import annotations
 
@@ -14,14 +15,14 @@ from pathlib import Path
 
 from app import logos
 
-VERSION = 2                  # bei geänderter Optik hochzählen
+VERSION = 2                  # increment when the look changes
 SEGMENT_SECONDS = 2.0
 SIZE = (1280, 720)
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def render_png(path: Path) -> bool:
-    """Das Bild: dunkler Grund, Logo in der Mitte. Ohne Pillow gibt es kein Übergangsbild."""
+    """The image: dark background, logo in the center. Without Pillow there's no slate image."""
     if not logos.available():
         return False
     from PIL import Image
@@ -33,7 +34,7 @@ def render_png(path: Path) -> bool:
 
 
 def ensure(ffmpeg: str, folder: Path, run=subprocess.run) -> Path | None:
-    """Pfad zum fertigen Stück (wird bei Bedarf erzeugt), None wenn es nicht geht."""
+    """Path to the finished clip (created if needed), None if it can't be done."""
     folder.mkdir(parents=True, exist_ok=True)
     ts = folder / f"slate-v{VERSION}.ts"
     if ts.exists() and ts.stat().st_size > 1000:
@@ -58,8 +59,8 @@ def ensure(ffmpeg: str, folder: Path, run=subprocess.run) -> Path | None:
 
 
 def frame_file(ffmpeg: str, folder: Path, width: int, height: int, run=subprocess.run) -> Path | None:
-    """Das Logo als ein rohes yuv420p-Bild der Größe width x height (für das Mischpult), mit Rändern, wenn das
-    Seitenverhältnis abweicht. Je Größe einmal erzeugt."""
+    """The logo as a raw yuv420p image of size width x height (for the mixer), with bars if the aspect
+    ratio differs. Generated once per size."""
     folder.mkdir(parents=True, exist_ok=True)
     out = folder / f"slate-v{VERSION}-{width}x{height}.yuv"
     if out.exists() and out.stat().st_size == width * height * 3 // 2:

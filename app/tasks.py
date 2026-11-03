@@ -1,4 +1,4 @@
-"""Hintergrundaufgaben: fester Bezug (asyncio hält Tasks nur schwach) und Schleifen, die einen Fehler überleben."""
+"""Background tasks: a strong reference (asyncio only holds tasks weakly) and loops that survive an error."""
 from __future__ import annotations
 
 import asyncio
@@ -19,7 +19,7 @@ class Background:
         return task
 
     def every(self, pause: float, step: Callable[[], Awaitable], first_pause: bool = False) -> asyncio.Future:
-        """Wiederholt `step`. Ein Fehler (Platte voll, Netz, kaputte Daten) darf die Arbeit nicht für immer beenden."""
+        """Repeats `step`. An error (disk full, network, broken data) must not end the work for good."""
         async def loop():
             if first_pause:
                 await asyncio.sleep(pause)

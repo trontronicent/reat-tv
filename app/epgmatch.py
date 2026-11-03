@@ -15,7 +15,7 @@ def normalize(s: str) -> str:
 
 
 def _suffix(s: str) -> str:
-    """Länderendung einer ID ('ZDF.de' -> 'de'), sonst ''."""
+    """Country suffix of an ID ('ZDF.de' -> 'de'), otherwise ''."""
     if "." not in s:
         return ""
     tail = s.rsplit(".", 1)[1].lower()
@@ -49,7 +49,7 @@ def _pick(cands: list[str] | None, base: str, cc: str, strict: bool) -> str | No
 
 
 def match_epgshare(channels: list[Channel], epg_channels: list[EpgChannel], by: str = "auto") -> dict[str, str]:
-    """`by`: "auto" (erst die ID, dann der Name), "tvg-id" oder "name"."""
+    """`by`: "auto" (ID first, then name), "tvg-id" or "name"."""
     by_id: dict[str, list[str]] = defaultdict(list)
     by_name: dict[str, list[str]] = defaultdict(list)
     for c in epg_channels:
@@ -73,7 +73,7 @@ def match_epgshare(channels: list[Channel], epg_channels: list[EpgChannel], by: 
 
 
 def match_labels(channels: list[Channel], labels: set[str]) -> dict[str, str]:
-    """Sender eines Plugins: Es nennt unsere ID, die tvg-id oder den Namen."""
+    """Channels of a plugin: it names our id, the tvg-id, or the name."""
     ids = {ch.id: ch.id for ch in channels if ch.id in labels}
     rest = [ch for ch in channels if ch.id not in ids]
     return ids | match_epgshare(rest, [EpgChannel(x, (x,)) for x in labels if x not in ids])

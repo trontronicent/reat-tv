@@ -1,4 +1,4 @@
-"""Verdrahtung: baut alle Dienste der App und reicht sie gesammelt an die Router."""
+"""Wiring: builds all the app's services and hands them to the routers as a bundle."""
 from __future__ import annotations
 
 import asyncio
@@ -25,7 +25,7 @@ from app.tasks import Background
 from app.transcode import TranscodeManager
 from config import Settings
 
-LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}   # nur von diesem PC darf man den Autostart ändern
+LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}   # autostart may only be changed from this PC
 
 
 @dataclass
@@ -50,12 +50,12 @@ class Core:
     numbers: stats.Stats
     background: Background
     dev_id: str
-    list_test_url: str | None = None                                  # welche gespeicherte Liste gerade getestet wird
-    test_lock: asyncio.Lock = field(default_factory=asyncio.Lock)     # Einzeltests laufen strikt nacheinander
+    list_test_url: str | None = None                                  # which saved list is currently being tested
+    test_lock: asyncio.Lock = field(default_factory=asyncio.Lock)     # individual tests run strictly one after another
 
     @staticmethod
     def is_this_pc(request: Request) -> bool:
-        """Kommt die Anfrage von diesem PC selbst (auch über seine eigene LAN-Adresse)?"""
+        """Does the request come from this PC itself (also via its own LAN address)?"""
         host = request.client.host if request.client else ""
         return host in LOCAL_HOSTS or host in {a["ip"] for a in netutil.local_addrs()}
 
@@ -85,7 +85,7 @@ class Core:
 
 def build_core(settings: Settings, *, client=None, playlist=None, store=None, transcoder=None, caster=None, encoders=None, epg=None,
                ts_stream=None, source_probe=None, sr_ready=None, autostart=None, net_provider=None, slate_bytes=None) -> Core:
-    """Die Schlüsselwörter ersetzen Dienste (für die Tests); ohne sie entstehen die echten."""
+    """The keyword arguments substitute services (for tests); without them, the real ones are created."""
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     store = store or Store(settings.data_dir / "store.json")
     if playlist is None:
@@ -99,7 +99,7 @@ def build_core(settings: Settings, *, client=None, playlist=None, store=None, tr
     sr_cfg = planner.sr_cfg
 
     def start_job(ch, enc, spec, d, log):
-        """Pipeline für den Transcoder: mit Mischpult und Logo ("immer") oder nur mit dem Modell ("Hochwertig")."""
+        """Pipeline for the transcoder: with mixer and logo ("always") or just the model ("high quality")."""
         if spec.pipe:
             return pipe.launch(sr_cfg, settings.ffmpeg, ch, enc, spec, d, log, planner.frame_for(spec))
         return sr.launch(sr_cfg, settings.ffmpeg, ch, enc, spec, d, log)
@@ -113,18 +113,18 @@ def build_core(settings: Settings, *, client=None, playlist=None, store=None, tr
         relays.close_channel(cid)
         transcoder.stop_channel(cid)
 
-    if ts_stream is None:                                            # Plex-Tuner: Quelle als MPEG-TS
+    if ts_stream is None:                                            # Plex tuner: source as MPEG-TS
         def encoder() -> str:
             return planner.effective("")["encoder"] or "nvenc"
 
-        plain_ts = plex.ffmpeg_ts_stream(settings.ffmpeg, encoder)   # (bei Hochskalierung neu kodiert)
+        plain_ts = plex.ffmpeg_ts_stream(settings.ffmpeg, encoder)   # (re-encoded on upscaling)
         pipe_ts = pipe.ts_stream(settings.ffmpeg, encoder, sr_cfg, planner.frame_for, settings.data_dir)
 
         def ts_stream(ch, spec=None):
             return pipe_ts(ch, spec) if spec is not None and spec.pipe else plain_ts(ch, spec)
 
-    saved_box = store.get_setting("cast") or {}                      # die in den Einstellungen gewählte Box geht der Vorgabe vor
-    probe = make_probe(settings.ffmpeg)                              # ffprobe auf dem Muster: Codecs, Auflösung (fehlt ffprobe: None)
+    saved_box = store.get_setting("cast") or {}                      # the box chosen in settings takes priority over the default
+    probe = make_probe(settings.ffmpeg)                              # ffprobe on the sample: codecs, resolution (ffprobe missing: None)
     meter = stats.Meter(None, lambda num: getattr(book.by_number(num), "id", None))
     return Core(settings=settings, store=store, playlist=playlist, client=client, book=book, planner=planner, transcoder=transcoder, relays=relays,
                 activity=Activity(release),

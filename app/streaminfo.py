@@ -1,9 +1,9 @@
-"""Stream-Eigenschaften aus Manifest und Mediendaten-Muster: Auflösung, Bitraten, Codecs.
+"""Stream properties from manifest and media-data sample: resolution, bitrates, codecs.
 
-Ergebnis ist ein flaches Dict, in dem nur bekannte Werte stehen:
+Result is a flat dict containing only known values:
   res "1280x720", h 720, fps 50, vc "H.264", ac "AAC",
-  vbr / abr / tbr = Video- / Audio- / Gesamtbitrate in kbit/s, n = Zahl der Qualitätsstufen.
-Bei mehreren Stufen gelten die Werte der besten Stufe.
+  vbr / abr / tbr = video / audio / total bitrate in kbit/s, n = number of quality levels.
+With multiple levels, the values of the best level apply.
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from pathlib import Path
 
 from app.proxy import DEFAULT_UA
 
-# Präfix des Codec-Strings (RFC 6381) bzw. ffprobe-Name -> Anzeigename
+# prefix of the codec string (RFC 6381) or ffprobe name -> display name
 _VIDEO = (("avc", "H.264"), ("h264", "H.264"), ("hvc", "HEVC"), ("hev", "HEVC"), ("hevc", "HEVC"),
           ("mp4v", "MPEG-4"), ("mpeg4", "MPEG-4"), ("mpeg2video", "MPEG-2"), ("vp09", "VP9"), ("vp9", "VP9"),
           ("av01", "AV1"), ("av1", "AV1"))
@@ -60,7 +60,7 @@ def _kbit(bits) -> int | None:
 
 
 def clean(info: dict) -> dict:
-    """Unbekannte Werte entfernen; ganzzahlige Bildraten als int."""
+    """Remove unknown values; integer frame rates as int."""
     out = {k: v for k, v in info.items() if v not in (None, "", 0)}
     if isinstance(out.get("fps"), float) and out["fps"].is_integer():
         out["fps"] = int(out["fps"])
@@ -88,7 +88,7 @@ def _bandwidth(attrs: dict[str, str]) -> int:
 
 
 def hls_master_info(text: str) -> dict:
-    """Beste Stufe eines HLS-Master-Playlists (höchste Bandbreite, bevorzugt mit Video)."""
+    """Best level of an HLS master playlist (highest bandwidth, prefers one with video)."""
     variants = [_attrs(ln.strip()) for ln in text.splitlines() if ln.strip().startswith("#EXT-X-STREAM-INF")]
     if not variants:
         return {}
@@ -102,7 +102,7 @@ def hls_master_info(text: str) -> dict:
 
 
 def dash_info(period) -> dict:
-    """Beste Video- und Audiostufe eines DASH-Manifests (Period-Element, Namensräume egal)."""
+    """Best video and audio level of a DASH manifest (Period element, namespaces irrelevant)."""
     video, audio = [], []
     for aset in period.findall("{*}AdaptationSet"):
         for rep in aset.findall("{*}Representation"):
@@ -127,9 +127,9 @@ def dash_info(period) -> dict:
 
 
 def probe_info(ffprobe: str, data: bytes, timeout: float = 6.0, decrypt: tuple[str, str] | None = None) -> dict:
-    """ffprobe auf einem kleinen Muster (Anfang eines Segments): Codecs, Auflösung, Bildrate, Bitraten.
-    `decrypt` = (Schlüssel, IV) als Hex für AES-128-verschlüsselte HLS-Abschnitte (das Muster muss dann ein
-    Vielfaches von 16 Byte lang sein)."""
+    """ffprobe on a small sample (start of a segment): codecs, resolution, frame rate, bitrates.
+    `decrypt` = (key, IV) as hex for AES-128-encrypted HLS segments (the sample must then be a
+    multiple of 16 bytes long)."""
     src = (["-decryption_key", decrypt[0], "-decryption_iv", decrypt[1], "-f", "mpegts", "-i", "crypto+pipe:0"]
            if decrypt else ["-i", "pipe:0"])
     try:
@@ -152,7 +152,7 @@ def probe_info(ffprobe: str, data: bytes, timeout: float = 6.0, decrypt: tuple[s
 
 
 def find_ffprobe(ffmpeg: str) -> str | None:
-    """ffprobe liegt neben ffmpeg oder im PATH."""
+    """ffprobe sits next to ffmpeg or on PATH."""
     sibling = Path(ffmpeg).with_name("ffprobe" + Path(ffmpeg).suffix)
     if sibling.parent != Path(".") and sibling.exists():
         return str(sibling)
@@ -160,25 +160,25 @@ def find_ffprobe(ffmpeg: str) -> str | None:
 
 
 def make_probe(ffmpeg: str) -> Callable[..., dict] | None:
-    """Probe-Funktion (Muster[, (Schlüssel, IV)]) -> Eigenschaften, oder None ohne ffprobe."""
+    """Probe function (sample[, (key, IV)]) -> properties, or None without ffprobe."""
     path = find_ffprobe(ffmpeg)
     return (lambda data, decrypt=None: probe_info(path, data, decrypt=decrypt)) if path else None
 
 
 def fill_missing(base: dict, extra: dict, keys=("res", "h", "fps", "vc", "ac", "vbr", "abr", "tbr")) -> dict:
-    """Werte aus `extra` nur übernehmen, wo `base` nichts hat."""
+    """Only take values from `extra` where `base` has nothing."""
     return clean({**{k: extra.get(k) for k in keys}, **base})
 
 
 def with_video_bitrate(info: dict) -> dict:
-    """Video-Bitrate aus Gesamt- minus Audio-Bitrate schätzen, wenn nur diese bekannt sind."""
+    """Estimate video bitrate as total minus audio bitrate, when only those are known."""
     if not info.get("vbr") and info.get("tbr") and info.get("abr") and info["tbr"] > info["abr"]:
         info = {**info, "vbr": info["tbr"] - info["abr"]}
     return info
 
 
 def probe_best(ffprobe: str, ch) -> dict:
-    """Auflösung der besten Videostufe per ffprobe (bei Master-Playlists die höchste) und deren Position (0:v:N)."""
+    """Resolution of the best video level via ffprobe (for master playlists, the highest) and its position (0:v:N)."""
     cmd = [ffprobe, "-v", "error", "-hide_banner", "-user_agent", ch.user_agent or DEFAULT_UA]
     if ch.referrer:
         cmd += ["-referer", ch.referrer]

@@ -1,4 +1,4 @@
-"""Überblick: was läuft, Dashboard, Hilfe-Tab."""
+"""Overview: what's running, dashboard, help tab."""
 from __future__ import annotations
 
 import asyncio
@@ -18,7 +18,7 @@ from config import VERSION
 log = logging.getLogger("reat-tv")
 ADDRESS_ORDER = {"loopback": 0, "lan": 1, "hotspot": 2, "virtual": 3}
 SCALED_PROFILE = re.compile(r"(lanczos|ai)(\d+)(?:h264|hevc)p?")
-FRESH_SECONDS = 20                # gerade angefragt: das Fenster hat sich noch nicht gemeldet
+FRESH_SECONDS = 20                # just requested: the window hasn't reported in yet
 
 
 def build(c: Core) -> APIRouter:
@@ -32,7 +32,7 @@ def build(c: Core) -> APIRouter:
 
     @router.get("/api/activity")
     def get_activity():
-        """Was läuft gerade wo: je Quelle die Sender mit Anzahl der Streams; dazu, welche hochgerechnet werden."""
+        """What's running where right now: per source the channels with stream counts; plus which are being upscaled."""
         scaling = []
         for key in transcoder.running():
             cid, _, profile = key.partition("-")
@@ -75,7 +75,7 @@ def build(c: Core) -> APIRouter:
 
     @router.get("/api/dashboard")
     async def dashboard(request: Request):
-        """Alles fürs Dashboard. Geräte (Adressen) nur für diesen PC; Suchen laufen im Hintergrund und nur, solange jemand schaut."""
+        """Everything for the dashboard. Devices (addresses) only for this PC; searches run in the background and only while someone's watching."""
         numbers.viewed = numbers.clock()
         here = c.is_this_pc(request)
         if here:
@@ -95,9 +95,9 @@ def build(c: Core) -> APIRouter:
 
     @router.get("/api/help")
     def help_info(request: Request):
-        """Alles für den Hilfe-Tab: unter welchen Adressen die App erreichbar ist, Plex- und Cast-Angaben, System."""
+        """Everything for the help tab: which addresses the app is reachable under, Plex and Cast info, system."""
         port = settings.port
-        try:  # Adresse dieses PCs im Netz der TV-Box: die nutzt der Cast-Knopf
+        try:  # this PC's address on the TV box's network: the cast button uses that
             box_ip = netutil.pick_ip_for(caster.host, [(a["ip"], a["mask"]) for a in netutil.local_addrs()])
         except ValueError:
             box_ip = None

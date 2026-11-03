@@ -13,7 +13,7 @@ from app.logsetup import mask
 from app.playlist import Channel
 from app.proxy import DEFAULT_UA
 
-# key -> (Anzeigename, ffmpeg-Codec, zusätzliche Optionen)
+# key -> (display name, ffmpeg codec, extra options)
 logger = logging.getLogger("transcode")
 ENCODERS = {
     "nvenc": ("NVIDIA NVENC", "h264_nvenc", ["-preset", "p4"]),
@@ -21,10 +21,10 @@ ENCODERS = {
     "amf": ("AMD AMF", "h264_amf", []),
     "cpu": ("CPU (x264)", "libx264", ["-preset", "veryfast", "-tune", "zerolatency"]),
 }
-# Job-Schlüssel: Sender-Id, bei Skalierung mit Profil ("<id>-lanczos1080h264"); jedes Profil hat seinen eigenen ffmpeg
+# Job key: channel id, with profile when scaling ("<id>-lanczos1080h264"); each profile has its own ffmpeg
 CID_RE = re.compile(r"^[0-9a-f]{12}(-[a-z0-9]{1,24})?$")
 HEVC_CODECS = {"nvenc": ("hevc_nvenc", ["-preset", "p4"]), "qsv": ("hevc_qsv", ["-preset", "veryfast"]),
-               "amf": ("hevc_amf", [])}  # ohne Eintrag (CPU): H.264, x265 ist für Live zu langsam
+               "amf": ("hevc_amf", [])}  # no entry (CPU): H.264, x265 is too slow for live
 NAME_RE = re.compile(r"^[\w.\-]+$")
 
 
@@ -54,7 +54,7 @@ def codec_args(encoder: str, family: str = "h264") -> tuple[str, list[str]]:
 
 
 def hls_args(outdir: Path) -> list[str]:
-    """Alle zwei Sekunden ein Schlüsselbild, HLS mit kurzer Liste (auch der Encoder der Hochrechnung nutzt das)."""
+    """A keyframe every two seconds, HLS with a short list (the upscaling encoder uses this too)."""
     return ["-g", "50", "-force_key_frames", "expr:gte(t,n_forced*2)",
             "-f", "hls", "-hls_time", "2", "-hls_list_size", "6",
             "-hls_flags", "delete_segments+independent_segments",
@@ -62,7 +62,7 @@ def hls_args(outdir: Path) -> list[str]:
 
 
 def scale_args(spec) -> list[str]:
-    """Filterkette und feste Bitrate, wenn hochskaliert wird (ohne feste Rate zerdrückt der Encoder das größere Bild)."""
+    """Filter chain and fixed bitrate when upscaling (without a fixed rate the encoder mangles the larger image)."""
     k = spec.kbit
     return ["-vf", spec.vf, "-b:v", f"{k}k", "-maxrate", f"{int(k * 1.25)}k", "-bufsize", f"{k * 2}k"]
 
@@ -76,12 +76,12 @@ def build_cmd(ffmpeg: str, channel: Channel, encoder: str, outdir: Path, spec=No
     cmd += ["-i", channel.url]
     audio = []
     if channel.is_dash:
-        # DASH liefert jede Qualitätsstufe als eigenen Stream, 0:v:0 wäre die kleinste: ffmpeg wählt selbst die beste
-        # (und lädt nur die gewählten Stufen). Das Audio beginnt dort oft Sekunden nach dem Video: mit Stille auffüllen,
-        # sonst haben die ersten Segmente keinen Ton und hls.js legt keinen Audio-Puffer an (bufferAppendError).
+        # DASH delivers each quality level as its own stream, 0:v:0 would be the smallest: ffmpeg picks the best itself
+        # (and only loads the chosen levels). There the audio often starts seconds after the video: pad with silence,
+        # otherwise the first segments have no sound and hls.js never creates an audio buffer (bufferAppendError).
         audio = ["-af", "aresample=async=1:first_pts=0"]
     else:
-        # Mit Skalierung: die beste Stufe eines Master-Playlists (0:v:0 wäre je nach Liste die kleinste)
+        # With scaling: the best level of a master playlist (0:v:0 would be the smallest, depending on the list)
         vmap = f"0:v:{spec.video_index}" if spec and spec.video_index is not None else "0:v:0?"
         cmd += ["-map", vmap, "-map", "0:a:0?"]
     if spec:
@@ -92,26 +92,26 @@ def build_cmd(ffmpeg: str, channel: Channel, encoder: str, outdir: Path, spec=No
 
 
 def build_ts_cmd(ffmpeg: str, channel: Channel, spec=None, encoder: str = "nvenc") -> list[str]:
-    """Quelle unverändert (ohne Neukodieren) als MPEG-TS auf stdout: so erwartet Plex Streams von einem Tuner.
-    Kein Encoder, daher kaum Last und Start nach 1 bis 3 s; Plex transkodiert bei Bedarf selbst."""
+    """Source unchanged (no re-encoding) as MPEG-TS on stdout: this is how Plex expects streams from a tuner.
+    No encoder, so barely any load and start within 1 to 3 s; Plex transcodes itself if needed."""
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
            "-user_agent", channel.user_agent or DEFAULT_UA]
     if channel.referrer:
         cmd += ["-referer", channel.referrer]
-    # kurze Analyse und kein Vorpuffern: schneller erstes Byte (DASH öffnet alle Stufen, das kostet sonst Sekunden)
+    # short analysis and no pre-buffering: faster first byte (DASH opens all levels, which otherwise costs seconds)
     cmd += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
             "-analyzeduration", "1000000", "-probesize", "500000",
             "-fflags", "+genpts+discardcorrupt+nobuffer", "-i", channel.url]
-    if not channel.is_dash:  # bei DASH wählt ffmpeg selbst die beste Stufe (0:v:0 wäre die kleinste)
+    if not channel.is_dash:  # with DASH ffmpeg picks the best level itself (0:v:0 would be the smallest)
         vmap = f"0:v:{spec.video_index}" if spec and spec.video_index is not None else "0:v:0?"
         cmd += ["-map", vmap, "-map", "0:a:0?"]
     if spec is None:
         return [*cmd, "-c", "copy", "-f", "mpegts", "-mpegts_flags", "+resend_headers", "pipe:1"]
-    codec, extra = codec_args(encoder, spec.codec)  # hochgerechnet: Video neu kodieren, Audio unverändert
+    codec, extra = codec_args(encoder, spec.codec)  # upscaled: re-encode video, leave audio unchanged
     return [*cmd, *scale_args(spec), "-c:v", codec, *extra, "-pix_fmt", "yuv420p", "-g", "50", "-c:a", "copy", "-f", "mpegts", "-mpegts_flags", "+resend_headers", "pipe:1"]
 
 
-def rewrite_tx_playlist(text: str, cid: str) -> str:  # cid = Job-Schlüssel
+def rewrite_tx_playlist(text: str, cid: str) -> str:  # cid = job key
     out = []
     for line in text.splitlines():
         s = line.strip()
@@ -137,7 +137,7 @@ class TranscodeManager:
         self.work_dir = Path(work_dir)
         self.idle_seconds = idle_seconds
         self._popen = popen
-        self._ai_launch = ai_launch      # (Sender, Encoder, Spec, Ordner, Log) -> Prozess; für die Stufe "Hochwertig"
+        self._ai_launch = ai_launch      # (channel, encoder, spec, dir, log) -> process; for the "Hochwertig" tier
         self._clock = clock
         self._jobs: dict[str, _Job] = {}
         self._lock = threading.RLock()
@@ -154,7 +154,7 @@ class TranscodeManager:
             d = self.work_dir / key
             shutil.rmtree(d, ignore_errors=True)
             d.mkdir(parents=True)
-            log = open(d / "ffmpeg.log", "wb")  # noqa: SIM115 (bleibt offen, solange der Job läuft)
+            log = open(d / "ffmpeg.log", "wb")  # noqa: SIM115 (stays open as long as the job runs)
             custom = bool(spec and (spec.ai or spec.pipe) and self._ai_launch)
             ai = bool(custom and spec.ai)
             if custom:
@@ -168,18 +168,18 @@ class TranscodeManager:
             logger.info("Job %s started (%s, %s)", key, channel.name, encoder)
 
     def running(self) -> list[str]:
-        """Job-Schlüssel aller laufenden ffmpeg-Jobs (Sender-Id, bei Hochrechnung mit Profil)."""
+        """Job keys of all running ffmpeg jobs (channel id, with profile when upscaling)."""
         with self._lock:
             return [k for k, j in self._jobs.items() if j.proc.poll() is None]
 
     def jobs(self) -> list[dict]:
-        """Laufende Jobs fürs Dashboard: {key, encoder, age}."""
+        """Running jobs for the dashboard: {key, encoder, age}."""
         with self._lock:
             now = self._clock()
             return [{"key": k, "encoder": j.encoder, "age": round(now - j.started)} for k, j in self._jobs.items() if j.proc.poll() is None]
 
     def ai_count(self) -> int:
-        """Wie viele Streams laufen gerade durchs Modell."""
+        """How many streams are currently running through the model."""
         with self._lock:
             return sum(1 for j in self._jobs.values() if j.ai and j.proc.poll() is None)
 
@@ -247,7 +247,7 @@ class TranscodeManager:
                 self._kill(cid)
 
     def stop_channel(self, cid: str) -> None:
-        """Alle Jobs dieses Senders beenden (jedes Profil)."""
+        """Stop all jobs of this channel (every profile)."""
         with self._lock:
             for key in [k for k in self._jobs if k == cid or k.startswith(cid + "-")]:
                 self._kill(key)

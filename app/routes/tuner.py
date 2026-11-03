@@ -1,4 +1,4 @@
-"""Plex: Reat TV als virtueller Netzwerk-Tuner (HDHomeRun-Protokoll), Programmführer, Senderlogos, Strom."""
+"""Plex: Reat TV as a virtual network tuner (HDHomeRun protocol), program guide, channel logos, streaming."""
 from __future__ import annotations
 
 import asyncio
@@ -15,7 +15,7 @@ from app.core import Core
 from app.schemas import ModeBody, PlexAddressBody
 
 log = logging.getLogger("reat-tv")
-LOGO_RETRY = 600                    # so lange wird ein fehlgeschlagener Logo-Download nicht erneut versucht
+LOGO_RETRY = 600                    # how long a failed logo download won't be retried
 LOGO_CACHE = {"Cache-Control": "public, max-age=86400"}
 
 
@@ -24,9 +24,10 @@ def base_url(request: Request) -> str:
 
 
 async def prebuffered(gen, first: bytes, disconnected):
-    """Quellen liefern in Schüben im Takt ihrer Abschnitte (erst eine Sekunde, dann einige Sekunden nichts). Ein paar Sekunden
-    vorab sammeln, damit Plex nach dem ersten Schub nicht auf den nächsten wartet. Nach Ablauf der Zeit geht es mit dem los,
-    was da ist; der laufende Abruf bleibt dabei erhalten. Beim Abbruch des Clients endet das ohne weitere Daten."""
+    """Sources deliver in bursts at the pace of their segments (one second, then nothing for several seconds). Collect a
+    few seconds up front so Plex doesn't wait for the next burst right after the first one. Once the time is up, it
+    starts with whatever is there; the ongoing fetch keeps running. If the client disconnects, this ends without
+    further data."""
     held, held_bytes, pending = [first], len(first), None
     deadline = time.monotonic() + plex.PREBUFFER_SECONDS
     try:
@@ -37,7 +38,7 @@ async def prebuffered(gen, first: bytes, disconnected):
             if left <= 0:
                 break
             done, _ = await asyncio.wait({pending}, timeout=min(left, 0.5))
-            if await disconnected():                     # noch nichts gesendet: der Abbruch fiele sonst nicht auf
+            if await disconnected():                     # nothing sent yet: otherwise the disconnect wouldn't be noticed
                 return
             if not done:
                 continue
@@ -54,7 +55,7 @@ async def prebuffered(gen, first: bytes, disconnected):
                 yield chunk
     finally:
         if pending is not None:
-            pending.cancel()                             # beendet auch ffmpeg: der Erzeuger räumt bei Abbruch selbst auf
+            pending.cancel()                             # also ends ffmpeg: the generator cleans up itself on cancellation
 
 
 def build(c: Core) -> APIRouter:
@@ -62,16 +63,16 @@ def build(c: Core) -> APIRouter:
     store, book, planner, activity, settings, epg = c.store, c.book, c.planner, c.activity, c.settings, c.epg
     this_pc = Depends(c.require_this_pc)
     logo_locks: dict[str, asyncio.Lock] = {}
-    logo_failed: dict[str, float] = {}  # Sender-Id -> Zeitpunkt des letzten fehlgeschlagenen Logo-Downloads
+    logo_failed: dict[str, float] = {}  # channel id -> time of the last failed logo download
     logo_dir = settings.data_dir / "plexlogos"
 
     def candidates() -> list[dict]:
         return [n for n in c.net_provider() if n["kind"] != "loopback" and not n["ip"].startswith(("127.", "169.254."))]
 
     def plex_base(request: Request) -> str:
-        """Adresse für Links, die Geräte im Netz selbst abrufen (Senderlogos im XMLTV). Gewählt in den Einstellungen; ohne
-        Wahl und bei einem Abruf über 127.0.0.1 nehmen wir das Hotspot-Netz (dort hängt die TV-Box), sonst das LAN.
-        Mit "127.0.0.1" im Link zeigt die Box auf sich selbst und findet kein Logo."""
+        """Address for links that devices on the network fetch themselves (channel logos in the XMLTV). Chosen in
+        settings; without a choice and on a request via 127.0.0.1 we use the hotspot network (where the TV box hangs),
+        otherwise the LAN. With "127.0.0.1" in the link, the box would point at itself and find no logo."""
         url = request.base_url
         cands = candidates()
         chosen = store.get_setting("plex_ip") or ""
@@ -110,10 +111,10 @@ def build(c: Core) -> APIRouter:
 
     @router.get("/api/plex")
     def plex_info():
-        # Die Oberfläche fragt das regelmäßig ab: nur lesen (book.numbered() würde neue Favoriten nummerieren)
+        # The UI polls this regularly: read-only (book.numbered() would number new favorites)
         return {"channels": sum(1 for cid in store.favorites() if book.lookup(cid) is not None), "tuners": plex.TUNERS,
                 "busy": activity.tuners_busy, "tag": plex.PLEX_TAG,
-                "playing": sorted(activity.plex_streams()),      # Sender, die Plex gerade abruft
+                "playing": sorted(activity.plex_streams()),      # channels Plex is currently fetching
                 "streams": activity.plex_streams()}
 
     @router.get("/discover.json")
@@ -135,7 +136,7 @@ def build(c: Core) -> APIRouter:
 
     @router.api_route("/lineup.post", methods=["GET", "POST"])
     def hdhr_scan():
-        return Response(status_code=200)  # "Suchlauf": die Senderliste steht schon (Favoriten)
+        return Response(status_code=200)  # "scan": the channel list is already set (favorites)
 
     @router.get("/plex/xmltv.xml")
     def plex_xmltv(request: Request):
@@ -143,12 +144,12 @@ def build(c: Core) -> APIRouter:
         chans = book.numbered()
         progs = {n: epg.db.channel_programmes(ch.id, lo, hi) for n, ch in chans}
         base = plex_base(request)
-        # Logos liefern wir selbst aus (mit REAT-TV-Badge); die Kennung im Link lässt Plex geänderte Logos neu laden
+        # We serve logos ourselves (with a REAT-TV badge); the version tag in the link makes Plex reload changed logos
         original = logo_mode() == "original"
 
         def icon(n: int, ch) -> str:
-            # Plex-Clients wie Android TV laden Logos nur über HTTPS: Sender mit einem öffentlichen HTTPS-Logo tragen es
-            # unverändert ein, alle anderen unser eigenes (mit Badge, aber nur per HTTP)
+            # Plex clients like Android TV only load logos over HTTPS: channels with a public HTTPS logo keep it
+            # unchanged, all others get our own (with badge, but HTTP only)
             if original and ch.logo.lower().startswith("https://"):
                 return logos.source_url(ch.logo)
             return f"{base}/plex/logo/{n}.png?v={logos.logo_key(ch.logo, store.display_name(ch.id, ch.name))}"
@@ -156,7 +157,7 @@ def build(c: Core) -> APIRouter:
         return Response(plex.build_xmltv(rows, progs), media_type="application/xml")
 
     async def fetch_logo(url: str) -> tuple[bytes | None, str]:
-        """Logo des Senders laden (höchstens 3 MB). -> (Bytes oder None, Content-Type)"""
+        """Load the channel's logo (at most 3 MB). -> (bytes or None, content type)"""
         if not url.lower().startswith(("http://", "https://")):
             return None, ""
         try:
@@ -172,13 +173,13 @@ def build(c: Core) -> APIRouter:
         tmp = path.with_suffix(".tmp")
         tmp.write_bytes(png)
         tmp.replace(path)
-        for old in logo_dir.glob(f"{cid}-*.png"):            # Logos früherer Versionen des Senders aufräumen
+        for old in logo_dir.glob(f"{cid}-*.png"):            # clean up logos from earlier versions of the channel
             if old != path:
                 old.unlink(missing_ok=True)
 
     @router.get("/plex/logo/{num}.png")
     async def plex_logo(num: int):
-        """Senderlogo für Plex: Logo des Senders mit REAT-TV-Badge unten rechts (fertig gerendert und zwischengespeichert)."""
+        """Channel logo for Plex: the channel's logo with a REAT-TV badge bottom right (fully rendered and cached)."""
         ch = book.by_number(num)
         if ch is None:
             raise HTTPException(404, "Sender nicht gefunden")
@@ -191,12 +192,12 @@ def build(c: Core) -> APIRouter:
                 return FileResponse(path, media_type="image/png", headers=LOGO_CACHE)
             recently_failed = time.monotonic() - logo_failed.get(ch.id, -LOGO_RETRY) < LOGO_RETRY
             data, ctype = (None, "") if recently_failed else await fetch_logo(ch.logo)
-            if not logos.available():  # ohne Pillow: Logo unverändert, ohne Badge
+            if not logos.available():  # without Pillow: logo unchanged, no badge
                 if data is None:
                     raise HTTPException(404, "Kein Logo")
                 return Response(data, media_type=ctype or "image/png", headers=LOGO_CACHE)
             png = await asyncio.to_thread(logos.render_logo, data, name)
-            if data is None and ch.logo:  # Download gescheitert: Kachel nur kurz zeigen, nicht dauerhaft speichern
+            if data is None and ch.logo:  # download failed: show the tile briefly, don't save it permanently
                 logo_failed[ch.id] = time.monotonic()
                 return Response(png, media_type="image/png", headers={"Cache-Control": "no-cache"})
             logo_failed.pop(ch.id, None)
@@ -223,7 +224,7 @@ def build(c: Core) -> APIRouter:
             first = await asyncio.wait_for(anext(gen, None), plex.FIRST_BYTES_TIMEOUT)
         except asyncio.TimeoutError:
             first = None
-        if not first:  # Quelle liefert nichts (offline, gesperrt): Plex soll einen Fehler sehen, keinen leeren Stream
+        if not first:  # source delivers nothing (offline, blocked): Plex should see an error, not an empty stream
             activity.tuners_busy -= 1
             await gen.aclose()
             raise HTTPException(502, "Quelle liefert keine Daten")
@@ -232,7 +233,7 @@ def build(c: Core) -> APIRouter:
         async def body():
             if use_pipe:
                 activity.plex_piped[id(gen)] = ch.id
-            activity.plex_playing[id(gen)] = ch.id   # ab hier läuft der Sender in Plex (die Oberfläche markiert ihn)
+            activity.plex_playing[id(gen)] = ch.id   # from here on the channel is playing in Plex (the UI marks it)
             try:
                 if planner.slate_mode() != "off" and not use_pipe:
                     async for chunk in prebuffered(gen, first, request.is_disconnected):
@@ -242,8 +243,8 @@ def build(c: Core) -> APIRouter:
                 async for chunk in gen:
                     yield chunk
             finally:
-                # Erst die Buchführung, dann das Aufräumen mit await: wird die Aufgabe abgebrochen (Client weg), bricht
-                # jedes weitere await in diesem Block erneut ab.
+                # Bookkeeping first, then cleanup with await: if the task is cancelled (client gone), every further
+                # await in this block gets cancelled again.
                 activity.plex_playing.pop(id(gen), None)
                 activity.plex_piped.pop(id(gen), None)
                 activity.tuners_busy -= 1

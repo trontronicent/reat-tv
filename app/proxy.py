@@ -42,8 +42,9 @@ def upstream_headers(channel: Channel | None) -> dict:
 
 
 def is_local_target(url: str, channel: Channel | None) -> bool:
-    """Zeigt die Adresse auf diesen PC selbst (Loopback, 0.0.0.0, Link-Local)? Über /p wäre sonst jeder Dienst auf diesem Rechner
-    für jeden im Netz erreichbar. Quelle ist der Sender selbst auf diesem PC (z. B. ein lokaler UDP-Umsetzer): dann bleibt es erlaubt."""
+    """Does the address point at this PC itself (loopback, 0.0.0.0, link-local)? Otherwise, via /p, every service on
+    this machine would be reachable by anyone on the network. If the source is the channel itself on this PC (e.g. a
+    local UDP converter), it stays allowed."""
     import ipaddress
     host = (urlsplit(url).hostname or "").lower()
     if host == "localhost":
@@ -106,7 +107,7 @@ async def proxy_response(client: httpx.AsyncClient, url: str, channel: Channel |
 
 
 async def probe_content_type(client: httpx.AsyncClient, url: str, channel: Channel | None) -> str:
-    """Cast-Content-Type: HLS, wenn die Quelle eine Playlist liefert, sonst MPEG-TS."""
+    """Cast content type: HLS if the source delivers a playlist, otherwise MPEG-TS."""
     r = await _open(client, url, channel)
     try:
         ct = r.headers.get("content-type", "")

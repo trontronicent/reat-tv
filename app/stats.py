@@ -1,5 +1,6 @@
-"""Zahlen für das Dashboard. Alles hier hat eine feste Obergrenze: Verlauf als Ringpuffer, Geräte auf MAX_CLIENTS begrenzt,
-Sender fallen heraus, sobald nichts mehr fließt. Teures (Prozessbaum, Grafikkarte) läuft nur, solange jemand hinschaut."""
+"""Numbers for the dashboard. Everything here has a fixed upper bound: history as a ring buffer, devices capped at
+MAX_CLIENTS, channels drop out as soon as nothing flows anymore. Expensive stuff (process tree, GPU) only runs while
+someone is watching."""
 from __future__ import annotations
 
 import json
@@ -8,12 +9,12 @@ import subprocess
 import time
 from collections import OrderedDict, deque
 
-STEP = 3.0                        # Sekunden zwischen zwei Messpunkten
-POINTS = 300                      # 15 Minuten Verlauf
-MAX_CLIENTS = 64                  # so viele Geräte merkt sich die Liste (die ältesten fallen heraus)
-VIEW_SECONDS = 15.0               # so lange nach der letzten Abfrage gilt das Dashboard als offen
-NEIGHBOR_SECONDS = 60.0           # Nachbarn im Netz: nicht öfter neu abfragen
-CAST_SECONDS = 300.0              # Cast-Suche (dauert 5 s): selten
+STEP = 3.0                        # seconds between two sample points
+POINTS = 300                      # 15 minutes of history
+MAX_CLIENTS = 64                  # the list remembers this many devices (the oldest drop out)
+VIEW_SECONDS = 15.0               # dashboard counts as open for this long after the last poll
+NEIGHBOR_SECONDS = 60.0           # neighbors on the network: don't re-poll more often than this
+CAST_SECONDS = 300.0              # cast search (takes 5 s): rare
 SERIES = ("out", "in", "streams", "cpu", "gpu", "ram")
 CHANNEL_PATH = re.compile(r"^/(?:tx|relay|stream)/([0-9a-f]{12})")
 PLEX_PATH = re.compile(r"^/auto/v(\d+)")
@@ -22,7 +23,7 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def kind_of(agent: str) -> str:
-    """Grobe Geräteart aus dem User-Agent (nur als Hinweis). Plex und Cast zuerst: sie enthalten auch "Android" oder "Chrome"."""
+    """Rough device kind from the user agent (just a hint). Plex and Cast first: they also contain "Android" or "Chrome"."""
     a = agent.lower()
     for needle, kind in (("crkey", "cast"), ("plex", "plex"), ("lavf", "plex"), ("iphone", "phone"), ("ipad", "tablet"), ("android", "android"),
                          ("windows", "windows"), ("macintosh", "mac"), ("linux", "linux"), ("vlc", "player")):
@@ -32,12 +33,12 @@ def kind_of(agent: str) -> str:
 
 
 class Meter:
-    """Reines ASGI: zählt, was an wen und für welchen Sender hinausgeht. Pro Block nur ein paar Wörterbuchzugriffe."""
+    """Pure ASGI: counts what goes out to whom and for which channel. Just a few dict accesses per block."""
 
     def __init__(self, app, plex_channel=lambda num: None, clock=time.time):
         self.app, self.plex_channel, self.clock = app, plex_channel, clock
-        self.sent = 0                                       # Bytes insgesamt
-        self.channels: dict[str, int] = {}                  # Sender-Id -> Bytes
+        self.sent = 0                                       # total bytes
+        self.channels: dict[str, int] = {}                  # channel id -> bytes
         self.clients: OrderedDict[str, dict] = OrderedDict()
 
     def channel_of(self, scope) -> str | None:
@@ -86,7 +87,7 @@ class Meter:
 
 
 def read_gpu(run=subprocess.run) -> dict | None:
-    """Grafikkarte über nvidia-smi. None: keine NVIDIA-Karte oder kein Treiber."""
+    """GPU via nvidia-smi. None: no NVIDIA card or no driver."""
     try:
         r = run(["nvidia-smi", "--query-gpu=name,utilization.gpu,utilization.encoder,memory.used,memory.total", "--format=csv,noheader,nounits"],
                 capture_output=True, timeout=3, creationflags=NO_WINDOW)
@@ -97,7 +98,7 @@ def read_gpu(run=subprocess.run) -> dict | None:
 
 
 def read_neighbors(run=subprocess.run) -> list[dict]:
-    """Geräte, die Windows im Netz kennt (Sprache des Systems egal: JSON mit Zahlen statt Text)."""
+    """Devices Windows knows about on the network (system language doesn't matter: JSON with numbers instead of text)."""
     script = ("Get-NetNeighbor -AddressFamily IPv4 -State Reachable,Stale,Delay,Probe -ErrorAction SilentlyContinue | "
               "Select-Object IPAddress,LinkLayerAddress,InterfaceAlias | ConvertTo-Json -Compress")
     try:
@@ -112,12 +113,12 @@ def read_neighbors(run=subprocess.run) -> list[dict]:
         if not mac or mac.startswith(("FF-FF", "01-00-5E", "33-33", "00-00-00-00")) or ip.endswith(".255") or ip.split(".")[0] in ("224", "239"):
             continue
         out.append({"ip": ip, "mac": mac, "iface": row.get("InterfaceAlias") or "",
-                    "random_mac": mac[1:2] in ("2", "6", "A", "E")})   # selbst vergebene Adresse (Handys im WLAN): kein Hersteller ablesbar
+                    "random_mac": mac[1:2] in ("2", "6", "A", "E")})   # self-assigned address (phones on WiFi): no vendor readable
     return out[:256]
 
 
 class Bound:
-    """Hängt den Meter in die App (add_middleware baut seine Klassen selbst)."""
+    """Hooks the meter into the app (add_middleware builds its classes itself)."""
 
     def __init__(self, app, meter: Meter):
         meter.app, self.meter = app, meter
@@ -133,7 +134,7 @@ class Stats:
         self.meter, self.clock, self.ps, self.read_gpu, self.read_neighbors = meter, clock, psutil_mod, gpu, neighbors
         self.series = {k: deque(maxlen=POINTS) for k in SERIES}
         self.viewed = -1e9
-        self.rates: dict[str, float] = {}                   # Sender-Id -> Mbit/s
+        self.rates: dict[str, float] = {}                   # channel id -> Mbit/s
         self.gpu: dict | None = None
         self.gpu_ok = True
         self.rss_mb, self.procs = 0.0, 0
@@ -161,7 +162,7 @@ class Stats:
         self.rss_mb, self.procs = rss / 1e6, len(procs)
 
     def sample(self, streams: int) -> None:
-        """Ein Messpunkt. Läuft im Hintergrund-Thread alle STEP Sekunden."""
+        """One sample point. Runs on the background thread every STEP seconds."""
         now = self.clock()
         nics = self.ps.net_io_counters(pernic=True)
         rx = sum(v.bytes_recv for k, v in nics.items() if "loopback" not in k.lower())
@@ -176,7 +177,7 @@ class Stats:
 
         self.rates = {cid: round(mbit(n - last["channels"].get(cid, 0)), 2)
                       for cid, n in self._last["channels"].items() if n > last["channels"].get(cid, 0)}
-        for cid in [c for c in self.meter.channels if c not in self.rates]:   # still: Zähler verwerfen, die Liste wächst nicht
+        for cid in [c for c in self.meter.channels if c not in self.rates]:   # went silent: drop its counter so the list doesn't grow
             del self.meter.channels[cid]
             self._last["channels"].pop(cid, None)
         if self.looking():
@@ -210,7 +211,7 @@ class Stats:
         return self.clock() - self.cast_at > CAST_SECONDS
 
     def devices(self) -> list[dict]:
-        """Eine Zeile je Gerät: was Windows kennt, was uns anfragt, was sich als Cast meldet, zusammengeführt nach Adresse."""
+        """One row per device: what Windows knows, what asks us, what reports itself as Cast, merged by address."""
         rows: dict[str, dict] = {}
 
         def row(ip):

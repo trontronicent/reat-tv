@@ -1,7 +1,7 @@
-"""Reat TV als virtueller Netzwerk-Tuner (HDHomeRun-Protokoll) für Plex Live TV & DVR.
+"""Reat TV as a virtual network tuner (HDHomeRun protocol) for Plex Live TV & DVR.
 
-Plex fragt Geräteinfo und Senderliste per HTTP ab, holt pro Sender einen MPEG-TS-Stream und bekommt das
-Programm als XMLTV. Die Senderliste sind die Favoriten; hinter jedem Namen steht PLEX_TAG.
+Plex queries device info and the channel list over HTTP, fetches an MPEG-TS stream per channel, and gets the
+program guide as XMLTV. The channel list is the favorites; PLEX_TAG follows each name.
 """
 from __future__ import annotations
 
@@ -18,10 +18,10 @@ from app.playlist import Channel
 from app.transcode import build_ts_cmd
 
 PLEX_TAG = "[Reat TV]"
-TUNERS = 3                       # gleichzeitige Streams, die wir Plex anbieten
-PREBUFFER_SECONDS = 8.0         # Modus "leicht": so lange sammeln, bevor die erste Ausgabe an Plex geht
-PREBUFFER_BYTES = 24_000_000     # und nie mehr als das im Speicher halten
-FIRST_BYTES_TIMEOUT = 25.0       # so lange darf ein Sender bis zum ersten Byte brauchen
+TUNERS = 3                       # concurrent streams we offer Plex
+PREBUFFER_SECONDS = 8.0         # "light" mode: collect this long before the first output goes to Plex
+PREBUFFER_BYTES = 24_000_000     # and never hold more than this in memory
+FIRST_BYTES_TIMEOUT = 25.0       # a channel may take this long until the first byte
 TS_CHUNK = 65536
 XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f￾￿]")
 
@@ -29,13 +29,13 @@ TsStream = Callable[[Channel], AsyncIterator[bytes]]
 
 
 def guide_name(name: str) -> str:
-    """Sendername für Plex: mit Anhang, aber nie doppelt."""
+    """Channel name for Plex: with the suffix, but never doubled."""
     name = name.strip()
     return name if name.endswith(PLEX_TAG) else f"{name} {PLEX_TAG}"
 
 
 def device_id(seed: str) -> str:
-    """Stabile 8-stellige Hex-Kennung des virtuellen Geräts (wie bei einem echten HDHomeRun)."""
+    """Stable 8-digit hex identifier of the virtual device (like a real HDHomeRun)."""
     return hashlib.sha1(seed.encode("utf-8")).hexdigest()[:8].upper()
 
 
@@ -55,7 +55,7 @@ def device_xml(base: str, dev_id: str) -> str:
 
 
 def lineup(rows: list[tuple[int, str]], base: str) -> list[dict]:
-    """rows: (Nummer, Name) -> Sendeliste des Tuners, nach Nummer sortiert."""
+    """rows: (number, name) -> the tuner's channel lineup, sorted by number."""
     return [{"GuideNumber": str(n), "GuideName": guide_name(name), "URL": f"{base}/auto/v{n}", "HD": 1}
             for n, name in sorted(rows)]
 
@@ -69,8 +69,8 @@ def _xmltv_time(ts: int) -> str:
 
 
 def build_xmltv(channels: list[tuple[int, str, str]], programmes: dict[int, list[dict]]) -> bytes:
-    """channels: (Nummer, Name, Logo-URL); programmes: Nummer -> Sendungen.
-    Kennung des Senders = Sendernummer; der erste Anzeigename (den Plex zeigt) ist der Name mit Anhang."""
+    """channels: (number, name, logo URL); programmes: number -> programs.
+    Channel identifier = channel number; the first display name (the one Plex shows) is the name with the suffix."""
     tv = ET.Element("tv", {"generator-info-name": "Reat TV"})
     for n, name, logo in sorted(channels):
         ch = ET.SubElement(tv, "channel", {"id": str(n)})
@@ -90,8 +90,8 @@ def build_xmltv(channels: list[tuple[int, str, str]], programmes: dict[int, list
 
 
 def ffmpeg_ts_stream(ffmpeg: str, encoder: str | Callable[[], str] = "nvenc") -> TsStream:
-    """Async-Generator, der die Quelle eines Senders mit ffmpeg (ohne Neukodieren) als MPEG-TS liefert.
-    Wird er geschlossen (Plex trennt), wird ffmpeg beendet."""
+    """Async generator that serves a channel's source as MPEG-TS via ffmpeg (without re-encoding).
+    If it's closed (Plex disconnects), ffmpeg is terminated."""
     async def stream(ch: Channel, spec=None) -> AsyncIterator[bytes]:
         proc = subprocess.Popen(build_ts_cmd(ffmpeg, ch, spec, encoder() if callable(encoder) else encoder), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -108,6 +108,6 @@ def ffmpeg_ts_stream(ffmpeg: str, encoder: str | Callable[[], str] = "nvenc") ->
 
 
 def window(now: float | None = None) -> tuple[int, int]:
-    """Zeitraum der Programmdaten für XMLTV: eine Stunde zurück, drei Tage voraus."""
+    """Time range of the program data for XMLTV: one hour back, three days ahead."""
     t = int(now if now is not None else time.time())
     return t - 3600, t + 3 * 86400

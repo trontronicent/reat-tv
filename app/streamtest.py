@@ -1,8 +1,8 @@
-"""Schonender Stream-Test: prüft nur, ob eine Quelle Mediendaten liefert, ohne sie zu streamen.
+"""Gentle stream test: only checks whether a source delivers media data, without streaming it.
 
-Geholt werden höchstens die Playlist(en) und die ersten Kilobytes eines einzigen Abschnitts der besten
-Qualitätsstufe (mehr als 64 KB werden nie gelesen). Kein ffmpeg, keine Dauerverbindung: die Leitung
-(WLAN-Hotspot!) bleibt frei.
+At most the playlist(s) and the first kilobytes of a single segment of the best quality level are
+fetched (more than 64 KB is never read). No ffmpeg, no persistent connection: the line (WiFi hotspot!)
+stays free.
 """
 from __future__ import annotations
 
@@ -21,10 +21,10 @@ from app.playlist import Channel
 from app.proxy import upstream_headers
 from app.streaminfo import clean, dash_info, fill_missing, hls_master_info, split_codecs, with_video_bitrate
 
-MANIFEST_MAX = 128 * 1024   # größer ist keine Playlist mehr
-PROBE_BYTES = 64 * 1024     # so viel Mediendaten genügen für die Prüfung
+MANIFEST_MAX = 128 * 1024   # bigger than that is no longer a playlist
+PROBE_BYTES = 64 * 1024     # this much media data is enough for the check
 TOTAL_TIMEOUT = 12.0
-DEAD_AFTER = 3              # so viele Verbindungsfehler ohne einen Erfolg: der Server gilt für diesen Lauf als tot
+DEAD_AFTER = 3              # this many connection errors without a single success: the server counts as dead for this run
 SKIPPED = "Server antwortet nicht (im Test übersprungen)"
 BANDWIDTH_RE = re.compile(r"BANDWIDTH=(\d+)")
 RESOLUTION_RE = re.compile(r"RESOLUTION=(\d+x\d+)")
@@ -43,10 +43,10 @@ class ProbeError(Exception):
 
 async def _read_head(client: httpx.AsyncClient, url: str, channel: Channel, limit: int,
                      ranged: bool = False) -> tuple[bytes, str, str, int | None]:
-    """Erste `limit` Bytes einer URL; danach wird die Verbindung geschlossen.
-    -> (Daten, Content-Type, End-URL, Gesamtgröße der Datei, falls der Server sie nennt).
-    `ranged` bittet den Server, nur diese Bytes zu senden (für Segmente; Playlists sind klein, und manche
-    Quellen antworten auf Range kaputt)."""
+    """First `limit` bytes of a URL; the connection is closed afterwards.
+    -> (data, content type, final URL, total file size, if the server states it).
+    `ranged` asks the server to send only these bytes (for segments; playlists are small, and some
+    sources respond incorrectly to Range)."""
     headers = upstream_headers(channel)
     if ranged:
         headers["Range"] = f"bytes=0-{limit - 1}"
@@ -78,9 +78,9 @@ def _is_playlist(data: bytes, content_type: str, url: str) -> bool:
 
 
 def pick_variant(text: str, base: str) -> tuple[str, str]:
-    """Beste Qualitätsstufe eines Master-Playlists (höchste Bandbreite, bevorzugt Stufen mit Video).
-    -> (URL, Beschreibung). Von ihr wird später nur ein 64-KB-Muster gelesen, das passt also zu Auflösung
-    und Bitrate, die wir anzeigen."""
+    """Best quality level of a master playlist (highest bandwidth, prefers levels with video).
+    -> (URL, description). Only a 64 KB sample will later be read from it, so it must match the
+    resolution and bitrate that we display."""
     lines = [ln.strip() for ln in text.splitlines()]
     cands: list[tuple[bool, int, str, str]] = []
     for i, ln in enumerate(lines):
@@ -104,13 +104,13 @@ def pick_variant(text: str, base: str) -> tuple[str, str]:
 @dataclass
 class Segment:
     url: str
-    dur: float | None        # Dauer in Sekunden
-    key: dict | None         # Verschlüsselung dieses Abschnitts: {"method", "uri", "iv"} (iv als Hex oder None)
-    seq: int                 # Mediensequenznummer: IV, wenn die Playlist keinen nennt
+    dur: float | None        # duration in seconds
+    key: dict | None         # encryption of this segment: {"method", "uri", "iv"} (iv as hex or None)
+    seq: int                 # media sequence number: used as IV when the playlist doesn't state one
 
 
 def _last_segment(text: str, base: str) -> Segment:
-    """Neuester Abschnitt (er ist am ehesten noch vorhanden) samt Dauer und Verschlüsselung."""
+    """Most recent segment (most likely still available) along with duration and encryption."""
     seq0, n, key, dur, seg = 0, 0, None, None, None
     for ln in (x.strip() for x in text.splitlines()):
         if ln.startswith("#EXT-X-MEDIA-SEQUENCE:") and ln.split(":", 1)[1].isdigit():
@@ -139,8 +139,8 @@ def _local(tag: str) -> str:
 
 
 def _dash_init(text: str, mpd_url: str) -> tuple[str | None, str, dict]:
-    """DASH-Manifest prüfen. -> (URL des Init-Segments der kleinsten Videostufe oder None, Beschreibung, Info).
-    Wirft ProbeError bei unlesbarem oder DRM-geschütztem Manifest."""
+    """Check DASH manifest. -> (URL of the init segment of the smallest video level, or None, description, info).
+    Raises ProbeError on an unreadable or DRM-protected manifest."""
     if "<!DOCTYPE" in text or "<!ENTITY" in text:
         raise ProbeError("Manifest nicht lesbar")
     try:
@@ -182,7 +182,7 @@ def _dash_init(text: str, mpd_url: str) -> tuple[str | None, str, dict]:
 
 
 def classify(data: bytes) -> str | None:
-    """Art der Mediendaten, oder None wenn es keine sind (leer, HTML, Fehlerseite)."""
+    """Kind of media data, or None if it isn't any (empty, HTML, error page)."""
     if len(data) < 188:
         return None
     if data[0] == 0x47 and (len(data) < 189 or data[188] == 0x47):
@@ -207,7 +207,7 @@ async def _probe(client: httpx.AsyncClient, ch: Channel, probe: Callable[..., di
     if not data.strip():
         raise ProbeError("Quelle liefert eine leere Antwort (Sender evtl. abgeschaltet)")
     kind = "Direktstream"
-    if b"<MPD" in data[:4096]:  # DASH: Manifest prüfen, nur das kleine Init-Segment der kleinsten Stufe laden
+    if b"<MPD" in data[:4096]:  # DASH: check manifest, only load the small init segment of the smallest level
         init, detail, info = _dash_init(data.decode("utf-8", "replace"), url)
         if init is None:
             return _result("DASH", "nur Manifest geprüft", detail, len(data), started, info)
@@ -222,7 +222,7 @@ async def _probe(client: httpx.AsyncClient, ch: Channel, probe: Callable[..., di
     if _is_playlist(data, ctype, url):
         text = data.decode("utf-8", "replace")
         kind = "HLS"
-        if "#EXT-X-STREAM-INF" in text:  # Master: Eckdaten stehen dort, das Muster kommt von der besten Stufe
+        if "#EXT-X-STREAM-INF" in text:  # Master: key facts are there, the sample comes from the best level
             master = hls_master_info(text)
             variant, detail = pick_variant(text, url)
             data, ctype, url, _ = await _read_head(client, variant, ch, MANIFEST_MAX)
@@ -231,13 +231,13 @@ async def _probe(client: httpx.AsyncClient, ch: Channel, probe: Callable[..., di
             text = data.decode("utf-8", "replace")
         seg = _last_segment(text, url)
         data, ctype, url, size = await _read_head(client, seg.url, ch, PROBE_BYTES, ranged=True)
-    if seg and seg.key:  # verschlüsselt: AES-128 (Schlüssel öffentlich, normaler HLS-Schutz) lesen wir mit
+    if seg and seg.key:  # encrypted: AES-128 (key is public, normal HLS protection) we read along
         media = f"HLS ({seg.key['method']})"
         if seg.key["method"] == "AES-128" and seg.key["uri"]:
             key, *_ = await _read_head(client, seg.key["uri"], ch, 64)
             if len(key) != 16:
                 raise ProbeError("Schlüssel des verschlüsselten Streams ungültig")
-            data = data[: len(data) // 16 * 16]  # CBC arbeitet in 16-Byte-Blöcken
+            data = data[: len(data) // 16 * 16]  # CBC works in 16-byte blocks
             decrypt = (key.hex(), (seg.key["iv"] or f"{seg.seq:x}").rjust(32, "0"))
         if not data:
             raise ProbeError("Quelle liefert keine Videodaten")
@@ -251,18 +251,18 @@ async def _probe(client: httpx.AsyncClient, ch: Channel, probe: Callable[..., di
         sample = await asyncio.to_thread(probe, data, decrypt)
     else:
         sample = await asyncio.to_thread(probe, data)
-    if master:  # Master-Werte haben Vorrang, das Muster füllt Lücken (z. B. Pluto: weder Auflösung noch Codecs im Master)
+    if master:  # Master values take priority, the sample fills gaps (e.g. Pluto: neither resolution nor codecs in the master)
         info = fill_missing(master, sample)
     else:
         info = dict(sample)
-        if size and seg and seg.dur:  # Gesamtbitrate aus Segmentgröße und -dauer
+        if size and seg and seg.dur:  # total bitrate from segment size and duration
             info["tbr"] = round(size * 8 / seg.dur / 1000)
     return _result(kind, media, detail, len(data), started, clean(with_video_bitrate(info)))
 
 
 async def check_stream(client: httpx.AsyncClient, ch: Channel, timeout: float = TOTAL_TIMEOUT,
                        probe: Callable[..., dict] | None = None) -> dict:
-    """Quelle schonend prüfen. `probe` (optional) liest Codecs/Auflösung aus dem Muster, z. B. mit ffprobe."""
+    """Gently check a source. `probe` (optional) reads codecs/resolution from the sample, e.g. with ffprobe."""
     started = time.monotonic()
     try:
         return await asyncio.wait_for(_probe(client, ch, probe), timeout)
@@ -270,24 +270,25 @@ async def check_stream(client: httpx.AsyncClient, ch: Channel, timeout: float = 
         msg = str(e)
     except asyncio.TimeoutError:
         msg = f"Keine Antwort innerhalb von {timeout:.0f} s"
-    except Exception as e:  # kaputte Quellen dürfen nie den Test (oder einen ganzen Listen-Lauf) abbrechen
+    except Exception as e:  # broken sources must never abort the test (or an entire batch run)
         msg = f"Test fehlgeschlagen ({e.__class__.__name__})"
     return {"ok": False, "kind": "", "media": "", "detail": "", "bytes": 0,
             "ms": round((time.monotonic() - started) * 1000), "error": msg, "info": {}}
 
 
 class BatchTest:
-    """Testet viele Sender im Hintergrund, jederzeit abbrechbar. Parallel, aber je Server nur wenige gleichzeitig: Ein Server
-    kann über tausend Sender stellen und sperrte sonst. Antwortet er gar nicht, fallen seine übrigen Sender ohne Abruf aus.
-    Die Ergebnisse stehen in `results` (Id, ok, Fehler, Info); `status(since)` liefert nur die neuen."""
+    """Tests many channels in the background, cancellable at any time. Parallel, but only a few at a time per
+    server: a single server can provide over a thousand channels and would otherwise get blocked. If it doesn't
+    respond at all, its remaining channels fail without being fetched.
+    Results are in `results` (id, ok, error, info); `status(since)` returns only the new ones."""
 
     def __init__(self, client: httpx.AsyncClient, on_results, concurrency: int = 12, pause: float = 0.0,
                  timeout: float = 10.0, flush_every: int = 50, probe: Callable[..., dict] | None = None, per_host: int = 2):
         self.client = client
-        self.on_results = on_results  # Callback mit einer Liste (Id, ok, Fehler, Info): zum Speichern
+        self.on_results = on_results  # callback with a list (id, ok, error, info): for saving
         self.concurrency, self.pause, self.timeout, self.flush_every = concurrency, pause, timeout, flush_every
         self.probe, self.per_host = probe, per_host
-        self.on_done: Callable[[], None] | None = None       # wird nach einem vollständigen Lauf einmal aufgerufen
+        self.on_done: Callable[[], None] | None = None       # called once after a complete run
         self.running = False
         self.total = self.done = self.ok = self.offline = 0
         self.results: list[tuple[str, bool, str | None, dict]] = []
@@ -300,7 +301,7 @@ class BatchTest:
         self.total, self.done, self.ok, self.offline = len(channels), 0, 0, 0
         self.results = []
         self._task = asyncio.create_task(self._run(channels))
-        # auch wenn der Lauf abgebrochen wird, bevor er begonnen hat, darf `running` nicht hängen bleiben
+        # even if the run is cancelled before it started, `running` must not stay stuck
         self._task.add_done_callback(lambda _t: setattr(self, "running", False))
 
     def stop(self) -> None:
@@ -313,11 +314,11 @@ class BatchTest:
 
     async def _run(self, channels: list[Channel]) -> None:
         unsaved: list[tuple[str, bool, str | None, dict]] = []
-        waiting: OrderedDict[str, deque[Channel]] = OrderedDict()    # Server -> seine Sender, reihum abgearbeitet
+        waiting: OrderedDict[str, deque[Channel]] = OrderedDict()    # server -> its channels, worked through in turn
         for ch in channels:
             waiting.setdefault(urlsplit(ch.url).hostname or "", deque()).append(ch)
         busy: dict[str, int] = {}
-        failed: dict[str, int] = {}                                  # Verbindungsfehler je Server (ein Erfolg löscht den Eintrag für immer)
+        failed: dict[str, int] = {}                                  # connection errors per server (one success deletes the entry forever)
         reached: set[str] = set()
         freed = asyncio.Event()
 
@@ -342,7 +343,7 @@ class BatchTest:
             return host not in reached and failed.get(host, 0) >= DEAD_AFTER
 
         def take() -> tuple[str, Channel] | None:
-            """Der nächste Sender eines Servers, der noch Platz hat."""
+            """The next channel of a server that still has room."""
             for host, queue in waiting.items():
                 if busy.get(host, 0) < self.per_host or dead(host):
                     ch = queue.popleft()
@@ -363,7 +364,7 @@ class BatchTest:
                 host, ch = job
                 if dead(host):
                     record(ch, False, SKIPPED, {})
-                    await asyncio.sleep(0)                           # (ohne Abruf: den anderen Luft lassen)
+                    await asyncio.sleep(0)                           # (without fetching: let the others breathe)
                     continue
                 busy[host] = busy.get(host, 0) + 1
                 try:
@@ -382,7 +383,7 @@ class BatchTest:
         try:
             await asyncio.gather(*(worker() for _ in range(self.concurrency)))
         except asyncio.CancelledError:
-            pass  # Abbruch durch den Nutzer oder beim Beenden: bisherige Ergebnisse bleiben gültig
+            pass  # cancelled by the user or on shutdown: existing results remain valid
         finally:
             flush()
             self.running = False

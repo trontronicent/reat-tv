@@ -18,7 +18,7 @@ log = logging.getLogger("playlist")
 EXTINF_RE = re.compile(r'^#EXTINF:(?P<head>(?:"[^"]*"|[^",])*),(?P<name>.*)$')
 ATTR_RE = re.compile(r'([\w-]+)="([^"]*)"')
 COUNTRY_RE = re.compile(r"\.([a-z]{2,3})(?:@|$)")
-MAX_FILE_BYTES = 50_000_000       # größer ist keine Senderliste
+MAX_FILE_BYTES = 50_000_000       # anything bigger isn't a channel list
 NETPLUS_DASH = re.compile(r"^(https://viamotionhsi\.netplus\.ch/live/eds/[^/]+)/browser-dash/([^/?]+)\.mpd$")
 
 
@@ -33,21 +33,21 @@ class Channel:
     user_agent: str = ""
     referrer: str = ""
     tvg_id: str = ""
-    plugin: str = ""                  # rktv-plugin: dieses Plugin erneuert die Adresse
-    origin: str = ""                  # rktv-origin: wo es sie holt
+    plugin: str = ""                  # rktv-plugin: this plugin renews the address
+    origin: str = ""                  # rktv-origin: where it fetches it from
 
     def as_dict(self) -> dict:
         return asdict(self)
 
     def preferred(self) -> Channel:
-        """Derselbe Sender auf dem besseren Weg, falls es einen gibt. Der DASH-Leser von ffmpeg verliert bei netplus ganze
-        Abschnitte (gemessen: 57 % Stille im Ton); dasselbe Programm kommt dort auch als HLS, und das läuft sauber."""
+        """Same channel via the better route, if there is one. ffmpeg's DASH reader drops whole segments on netplus
+        (measured: 57% silence in the audio); the same program is also available there as HLS, and that works cleanly."""
         m = NETPLUS_DASH.match(self.url)
         return replace(self, url=f"{m[1]}/browser-HLS8/{m[2]}.m3u8") if m else self
 
     @property
     def is_dash(self) -> bool:
-        """MPEG-DASH (.mpd): der Browser-Player (hls.js) und die Box-Weiterleitung können nur HLS/TS."""
+        """MPEG-DASH (.mpd): the browser player (hls.js) and the box relay can only handle HLS/TS."""
         return urlsplit(self.url).path.lower().endswith(".mpd")
 
 
@@ -87,7 +87,7 @@ def parse_m3u(text: str) -> list[Channel]:
             a = cur["attrs"]
             plugin, origin = a.get("rktv-plugin", "").strip(), a.get("rktv-origin", "").strip()
             channels.append(Channel(
-                id=channel_id(f"{plugin}|{origin}" if plugin and origin else line),      # (eine erneuerte Adresse ist derselbe Sender)
+                id=channel_id(f"{plugin}|{origin}" if plugin and origin else line),      # (a renewed address is still the same channel)
                 name=cur["name"] or line,
                 url=line,
                 logo=a.get("tvg-logo", ""),
@@ -114,7 +114,7 @@ def is_web(source: str) -> bool:
 
 
 def read_file(path: str) -> str:
-    """Eine Liste auf diesem PC. utf-8-sig: Der Windows-Editor schreibt oft eine Kennung an den Anfang der Datei."""
+    """A list on this PC. utf-8-sig: the Windows editor often writes a marker at the start of the file."""
     with open(path, "rb") as f:
         data = f.read(MAX_FILE_BYTES + 1)
     if len(data) > MAX_FILE_BYTES:
@@ -164,7 +164,7 @@ class Playlist:
                 return False
             try:
                 text = self._read(self.url)
-            except Exception as e:  # Netz/HTTP: alte Liste behalten (der Text von Windows wäre in der Sprache des Systems)
+            except Exception as e:  # network/HTTP: keep the old list (Windows' own text would be in the system's language)
                 self.error = f"Playlist nicht ladbar ({e.__class__.__name__})"
                 log.warning("Playlist %s failed to load: %s", mask(self.url), type(e).__name__)
                 return False
@@ -180,7 +180,7 @@ class Playlist:
             return True
 
     def peek(self, url: str) -> list[Channel]:
-        """Sender einer anderen Liste, ohne sie zu laden. Wirft bei Netz- und Dateifehlern."""
+        """Channels of another list, without loading it. Raises on network and file errors."""
         return parse_m3u(self._read(url))
 
     def set_url(self, url: str) -> bool:

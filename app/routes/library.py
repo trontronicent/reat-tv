@@ -1,4 +1,4 @@
-"""Senderbestand: Liste, Favoriten, Namen, Playlists, eigene Filter."""
+"""Channel inventory: list, favorites, names, playlists, custom filters."""
 from __future__ import annotations
 
 import asyncio
@@ -15,9 +15,9 @@ from app.playlist import Channel, is_web
 from app.schemas import FavBody, FilterBody, IdsBody, RenameBody, UrlBody
 
 log = logging.getLogger("reat-tv")
-MAX_LISTS = 50                    # so viele gespeicherte Senderlisten
-MAX_FILTERS = 50                  # so viele eigene Filter
-LIST_FILES = {".m3u", ".m3u8"}    # nur solche Dateien lassen sich als Liste öffnen
+MAX_LISTS = 50                    # this many saved channel lists
+MAX_FILTERS = 50                  # this many custom filters
+LIST_FILES = {".m3u", ".m3u8"}    # only files like these can be opened as a list
 
 
 def build(c: Core) -> APIRouter:
@@ -25,8 +25,8 @@ def build(c: Core) -> APIRouter:
     store, playlist, book, settings, batch = c.store, c.playlist, c.book, c.settings, c.batch
 
     def list_source(text: str, request: Request) -> str:
-        """Eine Adresse oder der volle Pfad einer Datei (nur an diesem PC: Andere Geräte sollen hier keine Dateien öffnen)."""
-        source = text.strip().strip('"')                   # "Als Pfad kopieren" im Explorer setzt Anführungszeichen
+        """A URL, or the full path of a file (only on this PC: other devices should not be able to open files here)."""
+        source = text.strip().strip('"')                   # Explorer's "copy as path" adds quotation marks
         if is_web(source):
             return source
         if not Path(source).is_absolute() or Path(source).suffix.lower() not in LIST_FILES:
@@ -68,9 +68,9 @@ def build(c: Core) -> APIRouter:
         store.rename(body.id, body.name)
         return {"ok": True}
 
-    # ---- Playlist laden
+    # ---- Load playlist
     def saved_lists() -> list[dict]:
-        """Die Vorgabe und die aktive Liste stehen immer drin."""
+        """The default and the active list are always included."""
         rows = list(store.get_setting("saved_lists") or [])
         for url in (playlist.url, settings.playlist_url):
             if not any(r["url"] == url for r in rows):
@@ -91,7 +91,7 @@ def build(c: Core) -> APIRouter:
             return list(playlist.channels)
         try:
             found = await asyncio.to_thread(playlist.peek, url)
-        except Exception as e:                             # Netz, HTTP, kaputte Datei
+        except Exception as e:                             # network, HTTP, broken file
             log.warning("List %s failed to load: %s", logsetup.mask(url), type(e).__name__)
             raise HTTPException(502, f"Playlist nicht ladbar ({e.__class__.__name__})") from e
         if not found:
@@ -99,7 +99,7 @@ def build(c: Core) -> APIRouter:
         return found
 
     def guide_follows(before: set[str]) -> None:
-        """Programmdaten hängen an der Sender-ID: Neue Sender holen sie sofort, nicht erst beim nächsten Tageslauf."""
+        """Program data is keyed to the channel id: new channels fetch it right away, not just at the next daily run."""
         if {ch.id for ch in playlist.channels} - before and not c.epg.running:
             c.start_epg_refresh()
 
@@ -115,7 +115,7 @@ def build(c: Core) -> APIRouter:
         remember_list(url, count=len(playlist.channels), updated=int(time.time()))
         return {"ok": True, "count": len(playlist.channels)}
 
-    # ---- Gespeicherte Senderlisten
+    # ---- Saved channel lists
     @router.get("/api/lists")
     def get_lists():
         return {"lists": saved_lists(), "active": playlist.url, "default": settings.playlist_url,
@@ -133,7 +133,7 @@ def build(c: Core) -> APIRouter:
 
     @router.post("/api/lists/refresh")
     async def refresh_list(body: UrlBody, request: Request):
-        """Liste neu holen. Die aktive wird ersetzt, von den anderen merken wir nur die Anzahl."""
+        """Refetch a list. The active one gets replaced; for the others we only remember the count."""
         url = list_source(body.url, request)
         if url == playlist.url:
             before = {ch.id for ch in playlist.channels}
@@ -149,14 +149,14 @@ def build(c: Core) -> APIRouter:
 
     @router.post("/api/lists/test", status_code=202)
     async def test_list(body: UrlBody, request: Request):
-        """Eine gespeicherte Liste testen, ohne sie zu laden. Das Ergebnis bleibt an der Liste stehen."""
+        """Test a saved list without loading it. The result stays attached to the list."""
         url = list_source(body.url, request)
         if batch.running:
             raise HTTPException(409, "Es läuft bereits ein Test")
         chans = await channels_of(url)
         if not chans:
             raise HTTPException(400, "Keine Sender zum Testen")
-        if batch.running:                                  # (das Laden hat gedauert)
+        if batch.running:                                  # (loading took a while)
             raise HTTPException(409, "Es läuft bereits ein Test")
         c.list_test_url = url
 
@@ -166,7 +166,7 @@ def build(c: Core) -> APIRouter:
         batch.start(chans)
         return batch.status(0) | {"changes": []}
 
-    # ---- Eigene Filter (für alle Geräte gleich)
+    # ---- Custom filters (same for all devices)
     @router.get("/api/filters")
     def get_filters():
         return store.get_setting("filters") or []

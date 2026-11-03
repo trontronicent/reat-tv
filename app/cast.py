@@ -7,7 +7,7 @@ import time
 import uuid
 
 ACTIVE_STATES = {"PLAYING", "BUFFERING", "PAUSED", "LOADING"}
-MEDIA_STATUS_WAIT = 2.0  # Sekunden, die status() nach einer frischen Verbindung auf den Media-Status wartet
+MEDIA_STATUS_WAIT = 2.0  # seconds status() waits for the media status after a fresh connection
 STREAM_RE =re.compile(r"/stream/([0-9a-f]{12})\.m3u8")
 
 
@@ -16,7 +16,7 @@ class CastError(Exception):
 
 
 def channel_from_content_id(content_id: str | None) -> str | None:
-    """Sender-ID aus dem Stream-Link, den wir der Box geschickt haben (`/stream/<id>.m3u8`)."""
+    """Channel id from the stream link we sent to the box (`/stream/<id>.m3u8`)."""
     m = STREAM_RE.search(content_id or "")
     return m.group(1) if m else None
 
@@ -78,14 +78,14 @@ class CastController:
         return bool(self.host or self._name)
 
     def configure(self, host: str, name: str) -> None:
-        """Eine andere Box wählen (oder mit leeren Angaben keine): die alte Verbindung wird verworfen."""
+        """Pick a different box (or none, with empty values): the old connection is dropped."""
         with self._lock:
             self._drop()
             self._cc_host = None
             self.host, self._name = host, name
 
     def list_devices(self, timeout: float = 5.0) -> list[dict]:
-        """Cast-Geräte im Netz (mDNS), für die Auswahl in den Einstellungen."""
+        """Cast devices on the network (mDNS), for the picker in settings."""
         try:
             return sorted(self._list(timeout), key=lambda d: d["name"].lower())
         except Exception as e:
@@ -101,7 +101,7 @@ class CastController:
                 raise CastError("TV-Box nicht erreichbar")
             try:
                 found = self._discover(self._name)
-            except Exception as e:                              # (mDNS: kein Netz, Port belegt, Firewall)
+            except Exception as e:                              # (mDNS: no network, port taken, firewall)
                 raise CastError(f"Suche nach TV-Boxen fehlgeschlagen: {e}") from e
             if found:
                 self.host = found
@@ -137,8 +137,8 @@ class CastController:
 
     @staticmethod
     def _await_media_status(cc) -> None:
-        """Direkt nach dem Verbinden ist der Media-Status noch leer: laufendes Programm kurz abwarten,
-        sonst zeigt die erste Antwort "nichts läuft", obwohl die Box gerade einen Stream spielt."""
+        """Right after connecting, the media status is still empty: briefly wait for a running program,
+        otherwise the first response shows "nothing playing" even though the box is currently playing a stream."""
         mc = cc.media_controller
         try:
             mc.update_status()
@@ -153,8 +153,8 @@ class CastController:
             for attempt in (1, 2):
                 try:
                     mc = self._connect().media_controller
-                    # Läuft eine fremde App (z. B. Plex), lehnt sie den LOAD sofort ab:
-                    # erst den Default Media Receiver starten (No-op, falls er schon läuft).
+                    # If a foreign app (e.g. Plex) is running, it rejects the LOAD immediately:
+                    # start the Default Media Receiver first (no-op if it's already running).
                     mc.launch()
                     mc.block_until_active(timeout=15)
                     mc.play_media(url, content_type, title=title, stream_type="LIVE")
@@ -193,7 +193,7 @@ class CastController:
                 self._await_media_status(cc)
             ms = cc.media_controller.status
             state = getattr(ms, "player_state", None)
-            # nur solange die Box wirklich spielt, und nur für Streams, die von uns stammen
+            # only while the box is actually playing, and only for streams that come from us
             channel_id = channel_from_content_id(getattr(ms, "content_id", None)) if state in ACTIVE_STATES else None
             return {"online": True, "name": self._name, "state": state,
                     "title": getattr(ms, "title", None),
