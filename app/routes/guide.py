@@ -17,11 +17,14 @@ def build(c: Core) -> APIRouter:
         return epg.db.now_next(epg.now())
 
     @router.get("/api/epg/channel/{cid}")
-    def epg_channel(cid: str, hours: int = 12):
+    def epg_channel(cid: str, hours: int = 12, from_: int | None = Query(None, alias="from"), to: int | None = None):
         c.channel_or_404(cid)
-        hours = max(1, min(48, hours))
         now = epg.now()
-        return {"programmes": epg.db.channel_programmes(cid, now, now + hours * 3600)}
+        lo = from_ if from_ is not None else now
+        if from_ is not None and to is not None and (to <= from_ or to - from_ > 24 * 3600):
+            raise HTTPException(400, "Zeitraum muss zwischen 1 Sekunde und 24 Stunden liegen")
+        hi = to if to is not None else lo + max(1, min(48, hours)) * 3600
+        return {"programmes": epg.db.channel_programmes(cid, lo, hi)}
 
     @router.get("/api/epg/guide")
     def epg_guide(ids: str, from_: int = Query(alias="from"), to: int = Query()):

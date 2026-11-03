@@ -6,9 +6,18 @@ GPU and disk busy).
 """
 from __future__ import annotations
 
+import asyncio
 import sys
 
 _job = None  # handle must stay open as long as the process lives
+
+
+async def pump_for_ctrlc(interval: float = 0.25) -> None:
+    """Windows' asyncio ProactorEventLoop only notices Ctrl+C (and other signals) when it wakes up
+    from its I/O wait; with no timer running, that wait has no timeout and Ctrl+C can be stuck
+    until the next network event - or forever if the server is idle. A cheap, frequent timer fixes it."""
+    while True:
+        await asyncio.sleep(interval)
 
 
 def kill_children_on_exit() -> bool:

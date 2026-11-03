@@ -31,6 +31,25 @@ def test_channel_programmes(env):
     assert env.client.get("/api/epg/channel/unbekannt").status_code == 404
 
 
+def test_channel_programmes_from_to_override(env):
+    env.epg.db.replace_source("pluto", {ZDF: "Z1"}, [
+        P("Z1", -3600, -600, "Fruehshow", "Morgenmagazin", "News"),
+        P("Z1", -600, 1200, "Heute Show", "Satire", "Show"),
+    ])
+    env.epg.db.set_status("pluto", True, "", 1, NOW)
+    # default (now-based) window can't see a programme that already ended before "now"
+    default = env.client.get(f"/api/epg/channel/{ZDF}?hours=2").json()["programmes"]
+    assert [p["title"] for p in default] == ["Heute Show"]
+    # explicit from/to reaches it
+    got = env.client.get(f"/api/epg/channel/{ZDF}?from={NOW - 3700}&to={NOW - 650}").json()["programmes"]
+    assert [p["title"] for p in got] == ["Fruehshow"]
+
+
+def test_channel_programmes_rejects_bad_window(env):
+    assert env.client.get(f"/api/epg/channel/{ZDF}?from={NOW}&to={NOW - 1}").status_code == 400
+    assert env.client.get(f"/api/epg/channel/{ZDF}?from={NOW}&to={NOW + 25 * 3600}").status_code == 400
+
+
 def test_guide(env):
     seed(env)
     got = env.client.get(f"/api/epg/guide?ids={ZDF},{FR}&from={NOW - 100}&to={NOW + 1300}").json()

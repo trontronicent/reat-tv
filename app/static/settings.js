@@ -214,6 +214,17 @@ $('#autoBtn').onclick = async () => {
   $('#autoBtn').disabled = false;
 };
 
+/* ---------- Einstellungen: Reat TV beenden ---------- */
+$('#stopAppBtn').onclick = async () => {
+  const ok = await askConfirm({ title: t('stopapp.confirmTitle'), message: t('stopapp.confirmMsg'), ok: t('stopapp.button') });
+  if (!ok) return;
+  $('#stopAppBtn').disabled = true;
+  try {
+    await api('/api/stop', {});
+    say(t('stopapp.ok'));
+  } catch (e) { say(e.message, true); $('#stopAppBtn').disabled = false; }
+};
+
 /* ---------- Einstellungen: Wiedergabe ---------- */
 // Die Felder zeigen die Einstellung des gewählten Senders (ohne Auswahl den Standard). "Nur für ..." gilt für diesen Sender.
 function updateScope() {

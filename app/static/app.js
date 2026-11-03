@@ -608,7 +608,7 @@ function renderGuide() {
       const left = ((a - gFrom) / 3600) * PX_H;
       const w = Math.max(2, ((b - a) / 3600) * PX_H - 2);
       const cur = p.start <= n && n < p.stop;
-      return `<div class="gp${cur ? ' now' : ''}" data-id="${c.id}" style="left:${left.toFixed(0)}px;width:${w.toFixed(0)}px" ` +
+      return `<div class="gp${cur ? ' now' : ''}" data-id="${c.id}" data-start="${p.start}" data-stop="${p.stop}" style="left:${left.toFixed(0)}px;width:${w.toFixed(0)}px" ` +
         `title="${esc(p.title)} (${fmtTime(p.start)}-${fmtTime(p.stop)})"><b>${esc(p.title)}</b><small>${fmtTime(p.start)}</small></div>`;
     }).join('');
     const logo = c.logo ? `<img class="logo" loading="lazy" referrerpolicy="no-referrer" src="${esc(c.logo)}" alt="" onerror="this.style.visibility='hidden'">` : '<span class="logo"></span>';
@@ -621,17 +621,60 @@ function renderGuide() {
   $('#gcanvas').innerHTML = head + rows.join('');
 }
 
+let showSeq = 0;   // guards against a stale description fetch landing on a dialog reopened for a different show meanwhile
+async function showProgramme(c, p) {
+  const seq = ++showSeq;
+  $('#showDlgTitle').textContent = p.title;
+  $('#showDlgChan').textContent = `${c.name} · ${fmtTime(p.start)}-${fmtTime(p.stop)}`;
+  $('#showDlgBody').innerHTML = '';
+  $('#showDlgWatch').textContent = t('row.watch');
+  $('#showDlgCast').textContent = t('row.cast');
+  $('#showDlgCast').disabled = !castUsable();
+  $('#showDlg').dataset.id = c.id;   // read by the dialog's Watch/Cast buttons
+  if (window.mq && window.mq.matches) history.pushState({ k: 'showDlg' }, '');
+  $('#showDlg').showModal();
+  try {
+    const r = await api(`/api/epg/channel/${c.id}?from=${p.start - 1}&to=${p.stop + 1}`);
+    if (seq !== showSeq || !$('#showDlg').open) return;   // dialog closed or reopened for another show meanwhile
+    const full = r.programmes.find((x) => x.start === p.start && x.stop === p.stop);
+    if (!full) return;
+    $('#showDlgBody').innerHTML =
+      (full.category ? `<span class="epgcat">${esc(full.category)}</span>` : '') +
+      (full.desc ? `<p class="epgdesc">${esc(full.desc.replace(/\\r\\n|\\n|\\r/g, '\n'))}</p>` : '');
+  } catch (_) { /* Beschreibung ist optional: Dialog bleibt mit Titel/Zeit offen */ }
+}
+
 $('#guide').addEventListener('click', async (e) => {
   const el = e.target.closest('[data-id]');
   if (!el) return;
   const c = byId.get(el.dataset.id);
   const act = e.target.closest('[data-act]')?.dataset.act;
   try {
+    if (el.classList.contains('gp')) {
+      await showProgramme(c, { title: el.querySelector('b').textContent, start: Number(el.dataset.start), stop: Number(el.dataset.stop) });
+      return;
+    }
     await select(c);
     if (act === 'watch') playHere();
     else if (act === 'cast') await castHere();
     $('#right').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   } catch (err) { say(err.message, true); }
+});
+$('#showDlgClose').addEventListener('click', () => $('#showDlg').close());
+// history.state.k alone says whether THIS dialog pushed the current entry: don't also gate on
+// window.mq here, or resizing to desktop while the dialog is open would orphan that entry.
+$('#showDlg').addEventListener('close', () => { if (history.state && history.state.k === 'showDlg') history.back(); });
+$('#showDlgWatch').addEventListener('click', async () => {
+  const c = byId.get($('#showDlg').dataset.id);
+  if (!c) return;
+  $('#showDlg').close();
+  try { await select(c); playHere(); } catch (err) { say(err.message, true); }
+});
+$('#showDlgCast').addEventListener('click', async () => {
+  const c = byId.get($('#showDlg').dataset.id);
+  if (!c) return;
+  $('#showDlg').close();
+  try { await select(c); await castHere(); } catch (err) { say(err.message, true); }
 });
 $('#gPrev').onclick = () => { gFrom -= 3 * 3600; loadGuide(); };
 $('#gNext').onclick = () => { gFrom += 3 * 3600; loadGuide(); };

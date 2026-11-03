@@ -6,7 +6,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from app import access, logos, logsetup, upscale
+from app import access, logos, logsetup, stopapp, upscale
 from app import autostart as autostart_mod
 from app.core import Core
 from app.planning import SLATE_MODES
@@ -110,6 +110,12 @@ def build(c: Core) -> APIRouter:
     @router.post("/api/autostart", dependencies=[this_pc])
     def autostart_set(body: AutostartBody):
         return autostart(c.autostart.set_enabled, body.enabled)
+
+    # ---- stop everything (bypasses Task Scheduler / Ctrl+C, which can leave orphans running)
+    @router.post("/api/stop", dependencies=[this_pc])
+    def stop_now():
+        stopapp.stop_now(settings.port, settings.app_port)
+        return {"ok": True}
 
     # ---- networks
     def networks_view(request: Request) -> dict:

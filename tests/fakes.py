@@ -1,7 +1,7 @@
 import asyncio
 import threading
 
-from app.cast import CastError
+from app.cast import CastError, channel_from_content_id
 
 
 class FakeCaster:
@@ -12,6 +12,7 @@ class FakeCaster:
     def __init__(self):
         self.calls = []
         self.fail = None
+        self.channel_id = None
 
     def resolve_host(self):
         return self.host
@@ -28,15 +29,18 @@ class FakeCaster:
         if self.fail:
             raise CastError(self.fail)
         self.calls.append((url, title, content_type))
+        self.channel_id = channel_from_content_id(url)
 
     def stop(self):
         self.calls.append("stop")
+        self.channel_id = None
 
     def set_volume(self, level):
         self.calls.append(("vol", level))
 
     def status(self):
-        return {"online": True, "name": "Xiaomi TV-Box", "state": "PLAYING", "title": "ZDF", "volume": 0.5}
+        return {"online": True, "name": "Xiaomi TV-Box", "state": "PLAYING" if self.channel_id else "IDLE",
+                "title": "ZDF", "volume": 0.5, "channel_id": self.channel_id}
 
     def close(self):
         pass

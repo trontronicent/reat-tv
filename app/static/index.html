@@ -258,6 +258,12 @@
         <div class="autorow"><span id="autoState"></span> <button id="autoBtn" class="ghost"></button></div>
       </section>
 
+      <section data-sub="sys" class="hcard" id="stopAppCard">
+        <h3 data-i18n="stopapp.title">Reat TV beenden</h3>
+        <p class="hnote" data-i18n="stopapp.note">Beendet App und Vorposten sofort, inklusive aller laufenden Streams. Taskplaner-„Beenden“ und Strg+C lassen den Prozessbaum manchmal als Waise weiterlaufen - dieser Knopf räumt zuverlässig auf.</p>
+        <button id="stopAppBtn" class="ghost" type="button" data-i18n="stopapp.button">Jetzt beenden</button>
+      </section>
+
       <section data-sub="sys" class="hcard" id="logCard">
         <h3 data-i18n="log.title">Protokolle</h3>
         <p class="hnote" data-i18n="log.note"></p>
@@ -334,6 +340,12 @@
   <button id="miniOpen" type="button" aria-label="Player öffnen" data-i18n-attr="aria-label:m.open">
     <span class="mdot" aria-hidden="true"></span><span id="miniTitle"></span>
   </button>
+  <button id="miniPrev" class="appbtn mini-nav" type="button" disabled aria-label="Vorheriger Sender" data-i18n-attr="aria-label:m.prev">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+  </button>
+  <button id="miniNext" class="appbtn mini-nav" type="button" disabled aria-label="Nächster Sender" data-i18n-attr="aria-label:m.next">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+  </button>
   <button id="miniStop" class="appbtn" type="button" aria-label="Hier stoppen" data-i18n-attr="aria-label:btn.unwatch">
     <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1"/></svg>
   </button>
@@ -343,6 +355,20 @@
   </button>
 </div>
 
+<dialog id="showDlg" aria-labelledby="showDlgTitle">
+  <form id="showDlgForm" method="dialog">
+    <button id="showDlgClose" class="dlgx" type="button" aria-label="Schließen" data-i18n-attr="aria-label:sd.close">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+    <h3 id="showDlgTitle"></h3>
+    <div id="showDlgChan" class="showDlgChan"></div>
+    <div id="showDlgBody"></div>
+    <div class="dlgbtns">
+      <button id="showDlgWatch" class="ghost" type="button"></button>
+      <button id="showDlgCast" class="primary" type="button"></button>
+    </div>
+  </form>
+</dialog>
 <dialog id="dlg" aria-labelledby="dlgTitle" aria-describedby="dlgMsg">
   <form id="dlgForm" method="dialog">
     <h3 id="dlgTitle"></h3>

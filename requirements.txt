@@ -5,3 +5,4 @@ pychromecast>=14.1
 psutil>=6.0
 pytest>=8.0
 pillow>=10.1
+playwright>=1.40

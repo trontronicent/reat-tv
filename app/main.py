@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app import access, logsetup, sr, stats
+from app import access, logsetup, sr, stats, winjob
 from app.core import Core, build_core
 from app.links import Links
 from app.routes import box, checks, guide, library, preferences, status, streams, tuner
@@ -82,9 +82,11 @@ def create_app(settings: Settings, **services) -> FastAPI:
         logsetup.configure(settings.data_dir / "logs", c.log_config())
         sys.excepthook = logsetup.uncaught
         start_background(c)
+        ctrlc_pump = asyncio.create_task(winjob.pump_for_ctrlc())
         log.info("Reat TV %s started (port %s, app on %s, ffmpeg: %s)", VERSION, settings.port, settings.app_port, settings.ffmpeg)
         yield
         log.info("Reat TV stopping")
+        ctrlc_pump.cancel()
         c.background.stop()
         c.batch.stop()
         c.transcoder.stop_all()

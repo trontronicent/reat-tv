@@ -57,9 +57,9 @@ def build_env(tmp_path, slate="off", **app_kwargs):
         if "/keyed/" in req.url.path:  # verschlüsselte Quelle: lässt sich nicht mit Übergangsbild vermitteln
             return httpx.Response(200, headers={"content-type": "application/vnd.apple.mpegurl"},
                                   content=b'#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="k"\n#EXTINF:4,\nseg1.ts\n')
-        if req.url.path.endswith("index.m3u8"):
+        if req.url.path.endswith("index.m3u8"):  # valid HLS so real hls.js (in UI tests) accepts it; app/proxy.py passes upstream bytes through as-is, so a malformed real upstream is a separate, pre-existing concern not covered by this fixture
             return httpx.Response(200, headers={"content-type": "application/vnd.apple.mpegurl"},
-                                  content=b"#EXTM3U\n#EXTINF:4,\nseg1.ts\n")
+                                  content=b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nseg1.ts\n")
         return httpx.Response(200, headers={"content-type": "video/mp2t"}, content=b"TSDATA")
 
     settings = Settings(data_dir=tmp_path, cast_host="192.168.137.140", port=8200)
@@ -74,9 +74,9 @@ def build_env(tmp_path, slate="off", **app_kwargs):
     sources = Sources()  # Sender-Id -> {"height": ..., "width": ..., "fps": ..., "vindex": ...}: was die Quelle "hat"
     app = create_app(settings, client=client, playlist=playlist, transcoder=tx, caster=caster,
                      encoders=ENCODERS, epg=epg, ts_stream=ts, source_probe=lambda ch: sources.get(ch.id, {}), slate_bytes=b"SLATE", **app_kwargs)
-    client = TestClient(app)
-    client.post("/api/slate", json={"mode": slate})    # die meisten Tests wollen die Streams unverändert (ohne Übergangsbild)
-    return SimpleNamespace(client=client, seen=seen, tx=tx, caster=caster, settings=settings, epg=epg,
+    test_client = TestClient(app)
+    test_client.post("/api/slate", json={"mode": slate})    # die meisten Tests wollen die Streams unverändert (ohne Übergangsbild)
+    return SimpleNamespace(client=test_client, app=app, seen=seen, tx=tx, caster=caster, settings=settings, epg=epg,
                            lists=lists, ts=ts, sources=sources)
 
 

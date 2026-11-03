@@ -332,6 +332,14 @@ dialog[open] { animation: dlgin .16s ease-out; }
 #dlgInput { width: 100%; }
 .dlgbtns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 @media (prefers-reduced-motion: reduce) { dialog[open] { animation: none; } }
+#showDlg { width: min(92vw, 560px); }
+#showDlgForm { display: flex; flex-direction: column; gap: 10px; padding: 18px; position: relative; }
+#showDlgTitle { margin: 0 28px 0 0; font: 600 16px var(--head); }
+.showDlgChan { color: var(--mute); font: 12px var(--mono); }
+.dlgx { position: absolute; top: 14px; right: 14px; width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center;
+  border: 0; border-radius: 3px; background: transparent; color: var(--mute); padding: 0; }
+.dlgx svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.dlgx:hover { background: #ffffff12; color: var(--fg); }
 
 /* ---------- Banner ---------- */
 .banner { text-align: center; padding: 9px 12px; border-top: 1px solid var(--line); background: #090c10; color: var(--mute); font: 12px var(--mono); letter-spacing: .08em; }
@@ -478,6 +486,9 @@ dialog[open] { animation: dlgin .16s ease-out; }
   #miniPlay .i-play { fill: currentColor; stroke: none; }
   #miniPlay.is-playing .i-play { display: none; }
   #miniPlay.is-playing .i-pause { display: block; stroke-width: 3; }
+  .mini-nav { width: 36px; height: 100%; border-radius: 0; color: var(--mute); }
+  .mini-nav:disabled { opacity: .3; }
+  .mini-nav svg { width: 18px; height: 18px; }
 
   /* --- Player --- */
   body[data-view="player"] #right { display: flex; flex-direction: column; gap: 12px; padding-bottom: calc(24px + var(--safe-b)); }

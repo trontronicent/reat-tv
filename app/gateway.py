@@ -236,6 +236,13 @@ async def main() -> None:
     gateway = Gateway(s.app_port, lambda: newest_slate(s.data_dir / "slate"))
     server = await serve(s.port, gateway)
     log(f"port {s.port} -> app on {s.app_port}")
+    # Windows' ProactorEventLoop only notices Ctrl+C when its I/O wait returns; with no timer
+    # running, that wait has no timeout, so Ctrl+C can be stuck until the next connection - or
+    # forever while idle. This cheap, frequent wakeup keeps it responsive.
+    async def pump_for_ctrlc(interval: float = 0.25) -> None:
+        while True:
+            await asyncio.sleep(interval)
+    asyncio.create_task(pump_for_ctrlc())
     async with server:
         await server.serve_forever()
 

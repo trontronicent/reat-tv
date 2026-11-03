@@ -3,6 +3,16 @@ import pytest
 import config
 from app.proxy import is_local_target
 from app.playlist import Channel
+from tests.conftest import ZDF
+
+
+def test_cast_status_reports_channel_id_from_play(env):
+    r = env.client.post("/api/cast/play", json={"id": ZDF})
+    assert r.status_code == 200
+    st = env.client.get("/api/cast/status").json()
+    assert st["channel_id"] == ZDF
+    env.client.post("/api/cast/stop")
+    assert env.client.get("/api/cast/status").json()["channel_id"] is None
 
 
 def test_devices_lists_what_is_found_and_which_one_is_chosen(env):
