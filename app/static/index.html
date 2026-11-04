@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#07090c">
   <title>Reat TV · IPTV Cast</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%2307090c'/%3E%3Crect x='5' y='8' width='22' height='15' rx='1.5' fill='none' stroke='%2319e3c2' stroke-width='2.5'/%3E%3Cpath d='M12 27h8' stroke='%2319e3c2' stroke-width='2.5'/%3E%3Ccircle cx='16' cy='15.5' r='3' fill='%23ff2d55'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/style.css?v=20261101w">
+  <link rel="stylesheet" href="/static/style.css?v=20261104a">
 </head>
 <body>
 <header class="top">
@@ -59,6 +59,7 @@
       <button id="tabGuide" class="tab" role="tab" aria-selected="false"><svg class="ti" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></svg><span class="tlabel" data-i18n="tab.guide">Programm</span></button>
       <button id="tabHelp" class="tab" role="tab" aria-selected="false"><svg class="ti" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 1-1 1.7M12 17h.01"/></svg><span class="tlabel" data-i18n="tab.help">Hilfe</span></button>
       <button id="tabSettings" class="tab tab-icon" role="tab" aria-selected="false" aria-label="Einstellungen" title="Einstellungen" data-i18n-attr="aria-label:tab.settings;title:tab.settings"><svg class="ti" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg><span class="tglyph" aria-hidden="true">⚙</span><span class="tlabel only-m" data-i18n="tab.settings">Einstellungen</span></button>
+      <button id="tabDvr" class="tab" role="tab" aria-selected="false"><svg class="ti" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.4" fill="currentColor" stroke="none"/></svg><span class="tlabel" data-i18n="tab.dvr">Aufnahmen</span></button>
     </div>
     <div class="filters">
       <input id="q" type="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Sender suchen …" aria-label="Suchen" data-i18n-attr="placeholder:f.search;aria-label:f.searchAria">
@@ -156,7 +157,7 @@
       </section>
     </div>
     <div id="settings">
-    <div class="subtabs" role="tablist" data-for="settings"><button type="button" class="subtab" role="tab" data-sub="dash" data-i18n="ss.dash"></button><button type="button" class="subtab" role="tab" data-sub="play" data-i18n="ss.play"></button><button type="button" class="subtab" role="tab" data-sub="src" data-i18n="ss.src"></button><button type="button" class="subtab" role="tab" data-sub="net" data-i18n="ss.net"></button><button type="button" class="subtab" role="tab" data-sub="sys" data-i18n="ss.sys"></button></div>
+    <div class="subtabs" role="tablist" data-for="settings"><button type="button" class="subtab" role="tab" data-sub="dash" data-i18n="ss.dash"></button><button type="button" class="subtab" role="tab" data-sub="play" data-i18n="ss.play"></button><button type="button" class="subtab" role="tab" data-sub="src" data-i18n="ss.src"></button><button type="button" class="subtab" role="tab" data-sub="net" data-i18n="ss.net"></button><button type="button" class="subtab" role="tab" data-sub="sys" data-i18n="ss.sys"></button><button type="button" class="subtab" role="tab" data-sub="dvr" data-i18n="ss.dvr"></button></div>
       <div data-sub="dash" id="dashTiles" class="dtiles"></div>
       <p data-sub="dash" id="dashErr" class="hnote" hidden data-i18n="status.fail"></p>
       <div data-sub="dash" id="dashCharts" class="dcharts">
@@ -290,7 +291,34 @@
         <pre id="logText" hidden></pre>
       </section>
 
+      <section data-sub="dvr" class="hcard">
+        <h3 data-i18n="dvr.settings.title">DVR</h3>
+        <label><span data-i18n="dvr.settings.dir">Speicherpfad</span> <input id="dvrDir" type="text"></label>
+        <label><span data-i18n="dvr.settings.padStart">Standard-Vorlauf (Min.)</span> <input id="dvrSetPadStart" type="number" min="0" step="1"></label>
+        <label><span data-i18n="dvr.settings.padEnd">Standard-Nachlauf (Min.)</span> <input id="dvrSetPadEnd" type="number" min="0" step="1"></label>
+        <button id="dvrSettingsSave" class="ghost" data-i18n="dvr.settings.save">Speichern</button>
+      </section>
+
       <div id="setmsg"></div>
+    </div>
+    <div id="dvr">
+      <section class="hcard">
+        <h3 data-i18n="dvr.plan.title">Aufnahme planen</h3>
+        <form id="dvrForm" class="dvrform">
+          <label><span data-i18n="dvr.plan.channel">Sender</span> <select id="dvrChannel" required></select></label>
+          <label><span data-i18n="dvr.plan.titleLabel">Titel</span> <input id="dvrTitle" type="text" required></label>
+          <label><span data-i18n="dvr.plan.start">Start</span> <input id="dvrStart" type="datetime-local" required></label>
+          <label><span data-i18n="dvr.plan.stop">Ende</span> <input id="dvrStop" type="datetime-local" required></label>
+          <label><span data-i18n="dvr.plan.padStart">Vorlauf (Min.)</span> <input id="dvrPadStart" type="number" min="0" step="1"></label>
+          <label><span data-i18n="dvr.plan.padEnd">Nachlauf (Min.)</span> <input id="dvrPadEnd" type="number" min="0" step="1"></label>
+          <button type="submit" class="primary" data-i18n="dvr.plan.submit">Planen</button>
+        </form>
+      </section>
+      <section class="hcard">
+        <h3 data-i18n="dvr.list.title">Aufnahmen</h3>
+        <div id="dvrList"></div>
+      </section>
+      <div id="dvrmsg"></div>
     </div>
   </section>
 
@@ -355,6 +383,14 @@
   </button>
 </div>
 
+<dialog id="recDlg" aria-labelledby="recDlgTitle">
+  <form id="recDlgForm" method="dialog">
+    <button id="recDlgClose" class="dlgx" type="button" aria-label="Close" data-i18n-attr="aria-label:sd.close"><svg viewBox="0 0 16 16"><path d="M3 3l10 10M13 3L3 13"/></svg></button>
+    <h3 id="recDlgTitle"></h3>
+    <video id="recVideo" controls playsinline preload="metadata"></video>
+    <div class="dlgbtns"><a id="recDownload" class="ghost small" download data-i18n="dvr.download">Download</a></div>
+  </form>
+</dialog>
 <dialog id="showDlg" aria-labelledby="showDlgTitle">
   <form id="showDlgForm" method="dialog">
     <button id="showDlgClose" class="dlgx" type="button" aria-label="Schließen" data-i18n-attr="aria-label:sd.close">
@@ -366,6 +402,7 @@
     <div class="dlgbtns">
       <button id="showDlgWatch" class="ghost" type="button"></button>
       <button id="showDlgCast" class="primary" type="button"></button>
+      <button id="showDlgRecord" class="ghost" type="button"></button>
     </div>
   </form>
 </dialog>
@@ -384,13 +421,13 @@
 <footer class="banner">made with <span class="heart" aria-label="love" data-i18n-attr="aria-label:banner.love">♥</span> by <b>rkayswiss / Reat Kay</b></footer>
 
 <script src="/static/vendor/hls.min.js"></script>
-<script src="/static/i18n.js?v=20261101w"></script>
-<script src="/static/i18n.de.js?v=20261101w"></script>
-<script src="/static/i18n.en.js?v=20261101w"></script>
-<script src="/static/app.js?v=20261101w"></script>
-<script src="/static/settings.js?v=20261101w"></script>
-<script src="/static/boot.js?v=20261101w"></script>
-<script src="/static/mobile.js?v=20261101w"></script>
-<script src="/static/dashboard.js?v=20261101w"></script>
+<script src="/static/i18n.js?v=20261104a"></script>
+<script src="/static/i18n.de.js?v=20261104a"></script>
+<script src="/static/i18n.en.js?v=20261104a"></script>
+<script src="/static/app.js?v=20261104a"></script>
+<script src="/static/settings.js?v=20261104a"></script>
+<script src="/static/boot.js?v=20261104a"></script>
+<script src="/static/mobile.js?v=20261104a"></script>
+<script src="/static/dashboard.js?v=20261104a"></script>
 </body>
 </html>

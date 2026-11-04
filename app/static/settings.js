@@ -367,3 +367,18 @@ $('#savedLists').addEventListener('click', async (e) => {
   await loadLists();
 });
 
+/* ---------- Einstellungen: DVR ---------- */
+let dvrSettings = null;
+async function loadDvrSettings() {
+  try { dvrSettings = await api('/api/dvr/settings'); } catch (_) { dvrSettings = null; }
+  renderDvrSettings();
+}
+function renderDvrSettings() {
+  if (!dvrSettings) return;
+  $('#dvrDir').value = dvrSettings.dvr_dir;
+  $('#dvrSetPadStart').value = dvrSettings.pad_start_min;
+  $('#dvrSetPadEnd').value = dvrSettings.pad_end_min;
+  $('#dvrPadStart').placeholder = String(dvrSettings.pad_start_min);
+  $('#dvrPadEnd').placeholder = String(dvrSettings.pad_end_min);
+}
+

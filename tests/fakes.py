@@ -1,5 +1,7 @@
 import asyncio
 import threading
+from pathlib import Path
+from types import SimpleNamespace
 
 from app.cast import CastError, channel_from_content_id
 
@@ -124,3 +126,55 @@ class FakeTs:
             finally:
                 self.closed.append(channel.id)
         return gen()
+
+
+class FakePopenProcess:
+    """Stand-in for a `subprocess.Popen` handle."""
+
+    def __init__(self, cmd):
+        self.cmd = cmd
+        self.returncode = None    # None = still running
+        self.terminated = False
+        self.killed = False
+
+    def poll(self):
+        return self.returncode
+
+    def terminate(self):
+        self.terminated = True
+        self.returncode = 0
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+    def kill(self):
+        self.killed = True
+        self.returncode = -9
+
+
+class FakePopen:
+    """Fake `subprocess.Popen` factory: records every command, hands back a controllable fake process."""
+
+    def __init__(self):
+        self.calls: list[FakePopenProcess] = []
+
+    def __call__(self, cmd, **kwargs):
+        proc = FakePopenProcess(cmd)
+        self.calls.append(proc)
+        return proc
+
+
+class FakeRun:
+    """Fake `subprocess.run` factory for the DVR remux step: writes a stub file of `out_size` bytes at
+    the command's last argument (the output path) and returns a result object, instead of really
+    running ffmpeg."""
+
+    def __init__(self, out_size: int = 200_000, returncode: int = 0, stderr: bytes = b""):
+        self.out_size, self.returncode, self.stderr = out_size, returncode, stderr
+        self.calls: list[list[str]] = []
+
+    def __call__(self, cmd, **kwargs):
+        self.calls.append(cmd)
+        if self.returncode == 0:
+            Path(cmd[-1]).write_bytes(b"0" * self.out_size)
+        return SimpleNamespace(returncode=self.returncode, stdout=b"", stderr=self.stderr)

@@ -63,6 +63,8 @@ const SERVER_MSG = [
   [/^Schlüssel des verschlüsselten Streams ungültig$/, 'srv.badKey'],
   [/^Quelle liefert keine Videodaten \(Fehlerseite\?\)$/, 'srv.noVideoPage'],
   [/^Quelle liefert keine Videodaten$/, 'srv.noVideo'],
+  [/^Ende muss nach dem Start liegen$/, 'srv.dvrBadRange'],
+  [/^Aufnahme nicht gefunden$/, 'srv.dvrNotFound'],
 ];
 
 function detectLang() {

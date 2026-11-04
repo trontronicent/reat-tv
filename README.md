@@ -18,12 +18,14 @@ Browse M3U channel lists, watch in the browser, cast to your TV, and use it all 
 
 <img src="docs/screenshot.png" alt="The Reat TV channel list" width="860">
 
+![Reat TV Digital Video Recorder](docs/screenshot_dvr.png)
+
 </div>
 
 ## Features
 
 | | |
-|---|---|
+| --- | --- |
 | 📺 **Watch anywhere** | Play channels in any browser on your network, with a dedicated phone layout. |
 | 📡 **Cast to your TV** | Send streams to any Google Cast device, such as Chromecast or an Android TV box. |
 | 🎬 **Plex Live TV** | Reat TV appears as a network tuner. Your favorites become Plex channels with a guide. |
@@ -134,7 +136,7 @@ def fetch(ctx):
 ```
 
 | `ctx` | Purpose |
-|---|---|
+| --- | --- |
 | `ctx.channels` | The channels still without data, with `id`, `name`, `tvg_id`, `url`, `country`, `group` |
 | `ctx.start`, `ctx.stop` | The time window in seconds since 1970 |
 | `ctx.get_text(url, headers)`, `ctx.get_json(url, headers)` | Fetch a page |
@@ -172,7 +174,7 @@ Only the address line in your file changes, and the channel keeps its favorites 
 Most options are in the **Settings** tab. To set environment variables permanently, put them in `start.local.ps1`, which `start.ps1` loads and git ignores.
 
 | Variable | Purpose |
-|---|---|
+| --- | --- |
 | `IPTV_PORT` | Public port, default `8200` |
 | `IPTV_APP_PORT` | Internal app port behind the gateway, default `8201` |
 | `IPTV_PLAYLIST_URL` | Default M3U playlist, the iptv-org list unless changed |
@@ -200,7 +202,7 @@ The **High quality** level uses Real-ESRGAN (realesr-general-x4v3) and needs a P
 <br>
 
 | Mode | What happens |
-|---|---|
+| --- | --- |
 | **Light** (default) | Box and browser get a relay playlist that starts with the logo, then switches to prefetched segments. Plex gets an 8 second buffer instead. |
 | **Always** | Every stream runs through a real-time pipeline with a constant format, so switches are seamless, including in Plex. Channels are re-encoded automatically. |
 
@@ -216,7 +218,7 @@ Channels the pipeline cannot handle, such as those above 1080p, fall back to Lig
 Rolling files in `data/logs/`, readable directly in the settings on this PC:
 
 | File | Content |
-|---|---|
+| --- | --- |
 | `reat-tv.log` | Everything from the selected level |
 | `errors.log` | Warnings and errors only |
 | `gateway.log` | The gateway |
@@ -266,7 +268,7 @@ The **pipeline** decodes a stream, then the **mixer** outputs picture and sound 
 <br>
 
 | Path | Purpose |
-|---|---|
+| --- | --- |
 | `app/main.py`, `app/core.py` | Assemble the app and wire up all services |
 | `app/routes/` | HTTP API by topic: `library`, `streams`, `tuner`, `box`, `checks`, `status`, `preferences`, `guide` |
 | `app/channels.py`, `planning.py`, `activity.py`, `relays.py`, `tasks.py` | Channel data, stream planning, activity, relay playlists, background work |

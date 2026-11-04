@@ -1,0 +1,164 @@
+"""DVR: schedule a channel recording (from the guide or picked manually) and run it to completion.
+
+A recording is recorded through the app's own relay URL (the same `/stream/<id>.m3u8` a browser or the
+cast box uses) rather than hitting the source directly: that gets the existing prefetch/slate/
+discontinuity handling in `app/relay.py` for free, and needs no changes there. See
+docs/superpowers/specs/2026-11-04-dvr-recording-design.md for the full design.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import subprocess
+import time
+import uuid
+from pathlib import Path
+
+import httpx
+
+log = logging.getLogger("dvr")
+
+WARMUP_SECONDS = 60          # the relay must be past its slate/ramp-up phase at least this long before recording starts
+MIN_OUTPUT_BYTES = 100_000   # a remuxed file smaller than this means the source never really delivered anything
+STOP_TIMEOUT = 10            # seconds to let ffmpeg end gracefully before killing it
+REMUX_TIMEOUT = 120
+
+
+def new_recording(channel_id: str, title: str, start: int, stop: int, *, channel_name: str = "", source: str = "manual",
+                  pad_start_min: int = 0, pad_end_min: int = 0, now: int | None = None) -> dict:
+    """A fresh Recording dict in status "scheduled". `start`/`stop` are the programme's (or manually
+    chosen) times; `start_ts`/`stop_ts` are what the scheduler actually acts on, padding included.
+    `channel_name` is the human-readable name at creation time (for the remux metadata comment) -
+    kept on the Recording itself since the channel could be renamed or vanish from the playlist later."""
+    return {
+        "id": uuid.uuid4().hex,
+        "channel_id": channel_id,
+        "channel_name": channel_name,
+        "title": title,
+        "source": source,
+        "start": start, "stop": stop,
+        "pad_start_min": pad_start_min, "pad_end_min": pad_end_min,
+        "start_ts": start - pad_start_min * 60,
+        "stop_ts": stop + pad_end_min * 60,
+        "status": "scheduled",
+        "file_path": None,
+        "error": None,
+        "created_at": now if now is not None else int(time.time()),
+    }
+
+
+def next_status(rec: dict, now: int, process_alive: bool | None = None) -> str | None:
+    """Pure decision: the status a Recording should move to next, or None to stay put.
+    `process_alive` is only meaningful (and only checked) while `status == "recording"`: None means
+    there's no process to ask about (scheduled/warming don't have one yet)."""
+    status = rec["status"]
+    if status == "scheduled" and now >= rec["start_ts"] - WARMUP_SECONDS:
+        return "warming"
+    if status == "warming" and now >= rec["start_ts"]:
+        return "recording"
+    if status == "recording" and (now >= rec["stop_ts"] or process_alive is False):
+        return "remuxing"
+    return None
+
+
+class DvrScheduler:
+    def __init__(self, store, client: httpx.AsyncClient, settings, *, popen=subprocess.Popen,
+                run=subprocess.run, clock=time.time):
+        self.store, self.client, self.settings = store, client, settings
+        self._popen, self._run, self._clock = popen, run, clock
+        self._procs: dict[str, object] = {}     # recording id -> ffmpeg process handle, while "recording"
+
+    def _stream_url(self, channel_id: str) -> str:
+        return f"http://127.0.0.1:{self.settings.app_port}/stream/{channel_id}.m3u8"
+
+    def recordings_dir(self) -> Path:
+        d = Path(self.store.get_setting("dvr_dir") or (self.settings.data_dir / "recordings"))
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    async def _warm(self, rec: dict) -> None:
+        try:
+            await self.client.get(self._stream_url(rec["channel_id"]), timeout=5)
+        except httpx.HTTPError:
+            pass   # next tick tries again; by start_ts the relay is warm either way (same path a player uses)
+
+    def _start_recording(self, rec: dict) -> None:
+        out = self.recordings_dir() / f"{rec['id']}.ts"
+        cmd = [self.settings.ffmpeg, "-hide_banner", "-loglevel", "warning", "-nostdin",
+              "-i", self._stream_url(rec["channel_id"]), "-c", "copy", "-f", "mpegts", str(out)]
+        log.info("DVR %s: recording %s -> %s", rec["id"], rec["channel_id"], out)
+        self._procs[rec["id"]] = self._popen(
+            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+    def _stop_recording(self, rec_id: str) -> None:
+        proc = self._procs.pop(rec_id, None)
+        if proc is None:
+            return
+        try:
+            proc.terminate()
+            proc.wait(timeout=STOP_TIMEOUT)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+    def _remux(self, rec: dict) -> tuple[str, str | None, str | None]:
+        """-> (status, file_path, error). Runs in a worker thread (see tick()) - ffmpeg -c copy is fast
+        but not instant, and this must not block the event loop."""
+        ts_path = self.recordings_dir() / f"{rec['id']}.ts"
+        mp4_path = self.recordings_dir() / f"{rec['id']}.mp4"
+        comment = f"{rec.get('channel_name') or rec['channel_id']} – {rec['title']}"
+        cmd = [self.settings.ffmpeg, "-hide_banner", "-loglevel", "warning", "-y", "-i", str(ts_path),
+              "-c", "copy", "-metadata", f"comment={comment}", str(mp4_path)]
+        try:
+            result = self._run(cmd, capture_output=True, timeout=REMUX_TIMEOUT)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return "failed", None, str(e)
+        ts_path.unlink(missing_ok=True)
+        if result.returncode != 0:
+            return "failed", None, (result.stderr or b"").decode("utf-8", "replace")[-500:]
+        if not mp4_path.is_file() or mp4_path.stat().st_size < MIN_OUTPUT_BYTES:
+            mp4_path.unlink(missing_ok=True)
+            return "failed", None, "Aufnahme ist leer (Quelle nicht erreichbar?)"
+        return "completed", str(mp4_path), None
+
+    async def tick(self) -> None:
+        now = int(self._clock())
+        for rec in self.store.recordings():
+            if rec["status"] not in ("scheduled", "warming", "recording"):
+                continue
+            proc = self._procs.get(rec["id"])
+            alive = proc.poll() is None if proc is not None else None
+            nxt = next_status(rec, now, process_alive=alive)
+            if nxt is None:
+                if rec["status"] == "warming":
+                    await self._warm(rec)
+                continue
+            if nxt == "warming":
+                self.store.update_recording(rec["id"], status="warming")
+            elif nxt == "recording":
+                self._start_recording(rec)
+                self.store.update_recording(rec["id"], status="recording")
+            elif nxt == "remuxing":
+                self._stop_recording(rec["id"])
+                self.store.update_recording(rec["id"], status="remuxing")
+                status, path, error = await asyncio.to_thread(self._remux, rec)
+                self.store.update_recording(rec["id"], status=status, file_path=path, error=error)
+
+    def cancel(self, rec_id: str) -> bool:
+        """Stop/remove a recording, whatever state it's in. True if it existed."""
+        rec = self.store.get_recording(rec_id)
+        if rec is None:
+            return False
+        self._stop_recording(rec_id)
+        path = rec.get("file_path")
+        if path:
+            Path(path).unlink(missing_ok=True)
+        self.store.remove_recording(rec_id)
+        return True
+
+    def shutdown(self) -> None:
+        for rec_id in list(self._procs):
+            self._stop_recording(rec_id)

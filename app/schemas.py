@@ -91,3 +91,19 @@ class EpgSourcesBody(BaseModel):
 
 class CountriesBody(BaseModel):
     countries: list[str]
+
+
+class RecordingBody(BaseModel):
+    channel_id: str
+    title: str
+    start: int
+    stop: int
+    source: str = "manual"
+    pad_start_min: int | None = None
+    pad_end_min: int | None = None
+
+
+class DvrSettingsBody(BaseModel):
+    dvr_dir: str | None = None
+    pad_start_min: int | None = None
+    pad_end_min: int | None = None

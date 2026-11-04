@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
 import threading
+import time
 from dataclasses import dataclass, field
 
 import httpx
@@ -13,6 +15,7 @@ from app import autostart as autostart_mod
 from app.activity import Activity
 from app.cast import CastController
 from app.channels import ChannelBook
+from app.dvr import DvrScheduler
 from app.epg import COUNTRIES, DEFAULT_COUNTRIES, EpgService
 from app.epgdb import EpgDb
 from app.planning import Planner
@@ -50,6 +53,7 @@ class Core:
     numbers: stats.Stats
     background: Background
     dev_id: str
+    dvr: DvrScheduler
     list_test_url: str | None = None                                  # which saved list is currently being tested
     test_lock: asyncio.Lock = field(default_factory=asyncio.Lock)     # individual tests run strictly one after another
 
@@ -84,7 +88,8 @@ class Core:
 
 
 def build_core(settings: Settings, *, client=None, playlist=None, store=None, transcoder=None, caster=None, encoders=None, epg=None,
-               ts_stream=None, source_probe=None, sr_ready=None, autostart=None, net_provider=None, slate_bytes=None) -> Core:
+               ts_stream=None, source_probe=None, sr_ready=None, autostart=None, net_provider=None, slate_bytes=None,
+               dvr_popen=None, dvr_run=None, dvr_clock=None) -> Core:
     """The keyword arguments substitute services (for tests); without them, the real ones are created."""
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     store = store or Store(settings.data_dir / "store.json")
@@ -126,10 +131,12 @@ def build_core(settings: Settings, *, client=None, playlist=None, store=None, tr
     saved_box = store.get_setting("cast") or {}                      # the box chosen in settings takes priority over the default
     probe = make_probe(settings.ffmpeg)                              # ffprobe on the sample: codecs, resolution (ffprobe missing: None)
     meter = stats.Meter(None, lambda num: getattr(book.by_number(num), "id", None))
+    dvr = DvrScheduler(store, client, settings, popen=dvr_popen or subprocess.Popen,
+                       run=dvr_run or subprocess.run, clock=dvr_clock or time.time)
     return Core(settings=settings, store=store, playlist=playlist, client=client, book=book, planner=planner, transcoder=transcoder, relays=relays,
                 activity=Activity(release),
                 caster=caster or CastController(saved_box.get("host", settings.cast_host), saved_box.get("name", settings.cast_name)),
                 epg=epg or EpgService(EpgDb(settings.data_dir / "epg.sqlite"), settings.data_dir / "epg", plugin_dir=settings.data_dir / "plugins"),
                 ts_stream=ts_stream, autostart=autostart or autostart_mod, net_provider=net_provider or access.networks, probe=probe,
                 batch=BatchTest(client, store.set_checks, probe=probe), meter=meter, numbers=stats.Stats(meter), background=background,
-                dev_id=plex.device_id(str(settings.data_dir.resolve())))
+                dev_id=plex.device_id(str(settings.data_dir.resolve())), dvr=dvr)

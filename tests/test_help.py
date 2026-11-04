@@ -77,4 +77,4 @@ def test_help_tab_is_shipped(env):
 
 def test_help_tab_is_not_remembered_across_reloads(env):
     js = ui_js(env)
-    assert "if (t !== 'help' && t !== 'settings') remember('tab', t);" in js
+    assert "if (t !== 'help' && t !== 'settings' && t !== 'dvr') remember('tab', t);" in js

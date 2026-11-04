@@ -16,7 +16,7 @@ class Store:
         # offline: channels whose last test failed: id -> {"t": unix time, "error": message}
         # plex_nums: fixed channel numbers for Plex (id -> number), never reassigned
         self._d: dict = {"favorites": [], "fav_meta": {}, "names": {}, "settings": {}, "defaults": {},
-                         "overrides": {}, "offline": {}, "plex_nums": {}}
+                         "overrides": {}, "offline": {}, "plex_nums": {}, "recordings": {}}
         if self.path.exists():
             try:
                 loaded = json.loads(self.path.read_text(encoding="utf-8"))
@@ -208,3 +208,28 @@ class Store:
         d, ov = self._d["defaults"], self._d["overrides"].get(cid, {})
         return {"mode": ov.get("mode") or d.get("mode") or "passthrough",
                 "encoder": ov.get("encoder") or d.get("encoder")}
+
+    # DVR recordings: id -> dict (see docs/superpowers/specs/2026-11-04-dvr-recording-design.md)
+    def recordings(self) -> list[dict]:
+        return list(self._d["recordings"].values())
+
+    def get_recording(self, rec_id: str) -> dict | None:
+        rec = self._d["recordings"].get(rec_id)
+        return dict(rec) if rec else None
+
+    def add_recording(self, rec: dict) -> None:
+        with self._lock:
+            self._d["recordings"][rec["id"]] = rec
+            self._save()
+
+    def update_recording(self, rec_id: str, **fields) -> None:
+        with self._lock:
+            rec = self._d["recordings"].get(rec_id)
+            if rec is not None:
+                rec.update(fields)
+                self._save()
+
+    def remove_recording(self, rec_id: str) -> None:
+        with self._lock:
+            self._d["recordings"].pop(rec_id, None)
+            self._save()

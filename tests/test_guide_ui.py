@@ -126,8 +126,12 @@ def test_guide_block_has_start_stop_attrs(live_server, page, env):
     assert block.get_attribute("data-stop") == str(NOW + 1200)
 
 
-def test_clicking_show_opens_dialog_without_opening_player(live_server, page, env):
-    page.set_viewport_size({"width": 1920, "height": 1080})
+DESKTOP_VIEWPORTS = VIEWPORTS[:2]
+
+
+@pytest.mark.parametrize("viewport", DESKTOP_VIEWPORTS)
+def test_clicking_show_opens_dialog_without_opening_player(live_server, page, env, viewport):
+    page.set_viewport_size(viewport)
     open_guide(page, live_server, env)
     page.locator(".gp", has_text="Heute Show").click()
     dlg = page.locator("#showDlg")
@@ -574,3 +578,54 @@ def test_dialog_close_does_not_orphan_history_entry_after_resize(live_server, pa
     page.locator("#showDlg").wait_for(state="hidden")
     page.wait_for_function("history.state && history.state.k === 'sentinel'", timeout=6000)
     assert page.evaluate("history.state && history.state.k") == "sentinel"
+
+
+def test_record_button_prefills_dvr_tab_and_switches(live_server, page, env):
+    page.set_viewport_size({"width": 1920, "height": 1080})
+    open_guide(page, live_server, env)
+    page.locator(".gp", has_text="Heute Show").click()
+    page.click("#showDlgRecord")
+    page.wait_for_function("document.querySelector('#tabDvr').classList.contains('on')")
+    assert page.locator("#dvrChannel").input_value() == ZDF
+    assert page.locator("#dvrTitle").input_value() == "Heute Show"
+    assert page.locator("#dvrStart").input_value() != ""
+    assert page.locator("#dvrStop").input_value() != ""
+
+
+def test_creating_and_cancelling_a_recording_via_the_form(live_server, page, env):
+    page.set_viewport_size({"width": 1920, "height": 1080})
+    page.goto(live_server.url)
+    wait_app_ready(page)
+    if page.locator("#menuBtn").is_visible():
+        page.click("#menuBtn")
+    page.click("#tabDvr")
+    page.select_option("#dvrChannel", ZDF)
+    page.fill("#dvrTitle", "Testaufnahme")
+    page.fill("#dvrStart", "2096-01-01T10:00")
+    page.fill("#dvrStop", "2096-01-01T11:00")
+    page.click("#dvrForm button[type=submit]")
+    row = page.locator(".dvrrow", has_text="Testaufnahme")
+    row.wait_for()
+
+    row.locator("[data-do]").click()
+    page.locator(".dvrrow", has_text="Testaufnahme").wait_for(state="detached")
+
+
+def test_dvr_settings_card_loads_and_saves(live_server, page, env):
+    page.set_viewport_size({"width": 1920, "height": 1080})
+    page.goto(live_server.url)
+    wait_app_ready(page)
+    if page.locator("#menuBtn").is_visible():
+        page.click("#menuBtn")
+    page.click("#tabSettings")
+    page.click("button[data-sub='dvr']")
+    page.fill("#dvrSetPadStart", "12")
+    page.click("#dvrSettingsSave")
+    page.wait_for_function("document.querySelector('#dvrSetPadStart').value === '12'")
+    page.reload()
+    wait_app_ready(page)
+    if page.locator("#menuBtn").is_visible():
+        page.click("#menuBtn")
+    page.click("#tabSettings")
+    page.click("button[data-sub='dvr']")
+    page.wait_for_function("document.querySelector('#dvrSetPadStart').value === '12'")

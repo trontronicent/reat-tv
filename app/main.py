@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from app import access, logsetup, sr, stats, winjob
 from app.core import Core, build_core
 from app.links import Links
-from app.routes import box, checks, guide, library, preferences, status, streams, tuner
+from app.routes import box, checks, dvr, guide, library, preferences, status, streams, tuner
 from config import VERSION, Settings
 
 STATIC = Path(__file__).parent / "static"
@@ -63,12 +63,16 @@ def start_background(c: Core) -> None:
         if c.planner.sr_test_pending:
             c.planner.ai_ok = await asyncio.to_thread(sr.selftest, c.planner.sr_cfg)
 
+    async def dvr_loop():
+        await c.dvr.tick()
+
     bg = c.background
     bg.every(stats.STEP, sampler)
     bg.every(10, reaper, first_pause=True)
     bg.every(600, refresher)
     bg.every(3600, epg_loop)
     bg.every(60, link_loop)
+    bg.every(10, dvr_loop, first_pause=True)
     bg.spawn(asyncio.to_thread(c.planner.encoders))
     bg.spawn(check_model())
 
@@ -88,6 +92,7 @@ def create_app(settings: Settings, **services) -> FastAPI:
         log.info("Reat TV stopping")
         ctrlc_pump.cancel()
         c.background.stop()
+        c.dvr.shutdown()
         c.batch.stop()
         c.transcoder.stop_all()
         c.caster.close()
@@ -108,7 +113,7 @@ def create_app(settings: Settings, **services) -> FastAPI:
             log.warning("%s %s: %s", request.method, request.url.path, logsetup.mask(logsetup.english(str(exc.detail))))
         return await http_exception_handler(request, exc)
 
-    for module in (library, preferences, streams, checks, status, tuner, box, guide):
+    for module in (library, preferences, streams, checks, status, tuner, box, guide, dvr):
         app.include_router(module.build(c))
 
     @app.get("/")

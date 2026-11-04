@@ -93,7 +93,7 @@ const askText = (opts) => dialog({ ...opts, input: true });
 const askConfirm = (opts) => dialog({ ...opts, input: false });
 
 function say(text, isErr) {
-  const here = tab === 'settings' ? ['#msg', '#setmsg'] : ['#msg'];   // Hinweise zum Sender gehören zum Player, nicht in die Einstellungen
+  const here = tab === 'settings' ? ['#msg', '#setmsg'] : tab === 'dvr' ? ['#msg', '#dvrmsg'] : ['#msg'];   // Hinweise zum Sender gehören zum Player, nicht in die Einstellungen/Aufnahmen
   for (const sel of here) {
     const m = $(sel);
     m.textContent = text || '';
@@ -421,16 +421,17 @@ list.addEventListener('dragend', () => { dragId = null; renderList(); });
 function setTab(t) {
   tab = t;
   $('#setmsg').textContent = '';
-  if (t !== 'help' && t !== 'settings') remember('tab', t); // Hilfe und Einstellungen werden nicht gemerkt: nach dem Neuladen wieder die Senderliste
-  for (const [key, id] of [['all', '#tabAll'], ['fav', '#tabFav'], ['guide', '#tabGuide'], ['help', '#tabHelp'], ['settings', '#tabSettings']]) {
+  if (t !== 'help' && t !== 'settings' && t !== 'dvr') remember('tab', t); // Hilfe, Einstellungen, Aufnahmen werden nicht gemerkt: nach dem Neuladen wieder die Senderliste
+  for (const [key, id] of [['all', '#tabAll'], ['fav', '#tabFav'], ['guide', '#tabGuide'], ['help', '#tabHelp'], ['settings', '#tabSettings'], ['dvr', '#tabDvr']]) {
     $(id).classList.toggle('on', t === key);
     $(id).setAttribute('aria-selected', String(t === key));
   }
   $('main').classList.toggle('guide-mode', t === 'guide');
   $('main').classList.toggle('help-mode', t === 'help');
   $('main').classList.toggle('settings-mode', t === 'settings');
+  $('main').classList.toggle('dvr-mode', t === 'dvr');
   if (window.dashTick) dashTick();
-  if (t === 'guide') { gFrom = guideStart(); loadGuide(); } else if (t === 'help') loadHelp(); else if (t !== 'settings') applyFilters(false);
+  if (t === 'guide') { gFrom = guideStart(); loadGuide(); } else if (t === 'help') loadHelp(); else if (t !== 'settings' && t !== 'dvr') applyFilters(false);
 }
 // Unter-Tabs in Hilfe und Einstellungen: jede Karte trägt data-sub, sichtbar ist nur die der gewählten Seite
 function setSub(root, sub, save = true) {
@@ -454,7 +455,8 @@ for (const root of ['help', 'settings']) {
 }
 $('#tabGuide').onclick = () => setTab('guide');
 $('#tabHelp').onclick = () => setTab('help');
-$('#tabSettings').onclick = () => { setTab('settings'); loadNetworks(); loadPlexAddr(); loadBoxCard(); loadLogging(); loadLists(); };
+$('#tabSettings').onclick = () => { setTab('settings'); loadNetworks(); loadPlexAddr(); loadBoxCard(); loadLogging(); loadLists(); loadDvrSettings(); };
+$('#tabDvr').onclick = () => { setTab('dvr'); loadDvrSettings(); loadRecordings(); };
 $('#tabAll').onclick = () => setTab('all');
 $('#tabFav').onclick = () => setTab('fav');
 $('#sort').addEventListener('change', (e) => { sortMode = e.target.value; remember('sortMode', sortMode); applyFilters(true); });
@@ -630,7 +632,11 @@ async function showProgramme(c, p) {
   $('#showDlgWatch').textContent = t('row.watch');
   $('#showDlgCast').textContent = t('row.cast');
   $('#showDlgCast').disabled = !castUsable();
-  $('#showDlg').dataset.id = c.id;   // read by the dialog's Watch/Cast buttons
+  $('#showDlgRecord').textContent = t('sd.record');
+  $('#showDlg').dataset.id = c.id;   // read by the dialog's Watch/Cast/Record buttons
+  $('#showDlg').dataset.title = p.title;
+  $('#showDlg').dataset.start = p.start;
+  $('#showDlg').dataset.stop = p.stop;
   if (window.mq && window.mq.matches) history.pushState({ k: 'showDlg' }, '');
   $('#showDlg').showModal();
   try {
@@ -675,6 +681,11 @@ $('#showDlgCast').addEventListener('click', async () => {
   if (!c) return;
   $('#showDlg').close();
   try { await select(c); await castHere(); } catch (err) { say(err.message, true); }
+});
+$('#showDlgRecord').addEventListener('click', () => {
+  const d = $('#showDlg').dataset;
+  $('#showDlg').close();
+  prefillDvrForm({ channelId: d.id, title: d.title, start: Number(d.start), stop: Number(d.stop) });
 });
 $('#gPrev').onclick = () => { gFrom -= 3 * 3600; loadGuide(); };
 $('#gNext').onclick = () => { gFrom += 3 * 3600; loadGuide(); };
@@ -1028,6 +1039,7 @@ async function loadAll() {
   };
   fill('#country', state.countries.map((c) => ({ v: c, t: countryName(c) })).sort((a, b) => a.t.localeCompare(b.t, LANG)));
   fill('#group', state.groups.map((g) => ({ v: g, t: g })));
+  fillChannelOptions();
   $('#encoder').innerHTML = state.encoders.map((e) => `<option value="${esc(e.id)}">${esc(e.label)}</option>`).join('');
   if (!selected) { $('#mode').value = state.defaults.mode; $('#encoder').value = state.defaults.encoder || ''; }
   showPlaylistInfo();
@@ -1107,3 +1119,111 @@ function setLang(lang, save) {
 }
 $('#lang').addEventListener('change', (e) => setLang(e.target.value, true));
 window.addEventListener('resize', () => { const old = ROW; readRow(); if (old !== ROW) renderList(); });
+
+/* ---------- DVR: Aufnahmen-Tab (Planen + Liste) ---------- */
+function fillChannelOptions() {
+  const sel = $('#dvrChannel');
+  const cur = sel.value;
+  sel.innerHTML = [...channels].sort((a, b) => a.name.localeCompare(b.name, LANG))
+    .map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
+  if (cur) sel.value = cur;
+}
+
+function toLocalInput(sec) {
+  const d = new Date(sec * 1000);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function prefillDvrForm({ channelId, title, start, stop }) {
+  setTab('dvr');
+  loadDvrSettings();
+  loadRecordings();
+  $('#dvrChannel').value = channelId;
+  $('#dvrTitle').value = title;
+  $('#dvrStart').value = toLocalInput(start);
+  $('#dvrStop').value = toLocalInput(stop);
+}
+
+const DVR_GROUPS = [
+  { key: 'active', statuses: ['warming', 'recording', 'remuxing'] },
+  { key: 'scheduled', statuses: ['scheduled'] },
+  { key: 'done', statuses: ['completed'] },
+  { key: 'failed', statuses: ['failed'] },
+];
+let recordings = [];
+async function loadRecordings() {
+  try { recordings = await api('/api/dvr/recordings'); } catch (_) { recordings = []; }
+  renderRecordings();
+}
+function fmtDateTime(s) { return new Date(s * 1000).toLocaleString(locale(), { dateStyle: 'short', timeStyle: 'short' }); }
+function renderRecordings() {
+  const box = $('#dvrList');
+  const groups = DVR_GROUPS.map(({ key, statuses }) => {
+    const rows = recordings.filter((r) => statuses.includes(r.status));
+    if (!rows.length) return '';
+    const items = rows.map((r) => {
+      const chan = byId.get(r.channel_id);
+      const cancelable = r.status !== 'completed' && r.status !== 'failed';
+      return `<div class="dvrrow" data-id="${esc(r.id)}"><div class="dvrname"><b>${esc(chan ? chan.name : r.channel_name || r.channel_id)}</b> ${esc(r.title)}` +
+        `<small>${fmtDateTime(r.start_ts)} - ${fmtDateTime(r.stop_ts)} · ${esc(t('dvr.status.' + r.status))}</small></div><div class="dvrbtns">` +
+        (r.status === 'completed' ? `<button class="primary small dvrplay" data-do="play" type="button"><svg viewBox="0 0 16 16"><path d="M4 2l10 6-10 6z"/></svg>${esc(t('dvr.play'))}</button>` : '') +
+        `<button class="ghost small" data-do="del" type="button">${esc(cancelable ? t('dvr.cancel') : t('dvr.delete'))}</button>` +
+        '</div></div>';
+    }).join('');
+    return `<h4>${esc(t('dvr.group.' + key))}</h4>${items}`;
+  }).join('');
+  box.innerHTML = groups || `<p class="hnote">${esc(t('dvr.list.empty'))}</p>`;
+}
+function openRecording(id) {
+  const r = recordings.find((x) => x.id === id);
+  if (!r) return;
+  const url = `/recordings/${encodeURIComponent(id)}.mp4`;
+  $('#recDlgTitle').textContent = r.title;
+  $('#recVideo').src = url;
+  $('#recDownload').href = url;
+  $('#recDlg').showModal();
+  $('#recVideo').play().catch(() => {});
+}
+function closeRecording() {
+  const v = $('#recVideo');
+  v.pause(); v.removeAttribute('src'); v.load();
+  if ($('#recDlg').open) $('#recDlg').close();
+}
+$('#recDlgClose').onclick = closeRecording;
+$('#recDlg').addEventListener('close', () => { const v = $('#recVideo'); v.pause(); v.removeAttribute('src'); v.load(); });
+$('#recDlg').addEventListener('click', (e) => { if (e.target === $('#recDlg')) closeRecording(); });
+$('#dvrList').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-do]');
+  if (!btn) return;
+  const id = btn.closest('.dvrrow').dataset.id;
+  if (btn.dataset.do === 'play') return openRecording(id);
+  try { await api(`/api/dvr/recordings/${id}`, undefined, 'DELETE'); } catch (err) { say(err.message, true); }
+  await loadRecordings();
+});
+$('#dvrForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    const start = Math.round(new Date($('#dvrStart').value).getTime() / 1000);
+    const stop = Math.round(new Date($('#dvrStop').value).getTime() / 1000);
+    await api('/api/dvr/recordings', {
+      channel_id: $('#dvrChannel').value, title: $('#dvrTitle').value, start, stop,
+      pad_start_min: $('#dvrPadStart').value === '' ? null : Number($('#dvrPadStart').value),
+      pad_end_min: $('#dvrPadEnd').value === '' ? null : Number($('#dvrPadEnd').value),
+    });
+    $('#dvrForm').reset();
+    say(t('dvr.plan.saved'));
+    await loadRecordings();
+  } catch (err) { say(err.message, true); }
+});
+$('#dvrSettingsSave').onclick = async () => {
+  try {
+    dvrSettings = await api('/api/dvr/settings', {
+      dvr_dir: $('#dvrDir').value,
+      pad_start_min: $('#dvrSetPadStart').value === '' ? null : Number($('#dvrSetPadStart').value),
+      pad_end_min: $('#dvrSetPadEnd').value === '' ? null : Number($('#dvrSetPadEnd').value),
+    });
+    renderDvrSettings();
+    say(t('dvr.settings.saved'));
+  } catch (e) { say(e.message, true); }
+};

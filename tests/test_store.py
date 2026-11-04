@@ -82,3 +82,25 @@ def test_a_broken_store_file_is_kept_aside_not_overwritten(tmp_path):
     p.write_text("{kaputt", encoding="utf-8")
     Store(p).set_setting("x", 1)
     assert (tmp_path / "store.defekt.json").read_text(encoding="utf-8") == "{kaputt"
+
+
+def test_recordings_persist_and_update(tmp_path):
+    p = tmp_path / "s.json"
+    s = Store(p)
+    assert s.recordings() == []
+    rec = {"id": "r1", "channel_id": "zdf", "title": "Tagesschau", "status": "scheduled"}
+    s.add_recording(rec)
+    assert Store(p).get_recording("r1")["title"] == "Tagesschau"
+    s.update_recording("r1", status="recording")
+    assert Store(p).get_recording("r1")["status"] == "recording"
+    assert [r["id"] for r in Store(p).recordings()] == ["r1"]
+
+
+def test_recording_remove_and_missing_update_is_noop(tmp_path):
+    p = tmp_path / "s.json"
+    s = Store(p)
+    s.update_recording("nope", status="recording")   # must not raise
+    assert s.get_recording("nope") is None
+    s.add_recording({"id": "r1", "channel_id": "zdf", "title": "x", "status": "scheduled"})
+    s.remove_recording("r1")
+    assert Store(p).recordings() == []

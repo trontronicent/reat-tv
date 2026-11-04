@@ -11,6 +11,7 @@ from app.epg import EpgService
 from app.epgdb import EpgDb
 from app.main import create_app
 from app.playlist import Playlist, channel_id
+from app.store import Store
 from config import Settings
 from tests.fakes import FakeCaster, FakeTranscoder, FakeTs
 
@@ -67,17 +68,18 @@ def build_env(tmp_path, slate="off", **app_kwargs):
     playlist = Playlist("http://pl/", tmp_path / "playlist.m3u", fetch=lambda u: lists["text"])
     playlist.refresh(force=True)
     client = httpx.AsyncClient(transport=httpx.MockTransport(upstream), follow_redirects=True)
+    store = Store(tmp_path / "store.json")
     tx, caster, ts = FakeTranscoder(), FakeCaster(), FakeTs()
     epg = EpgService(EpgDb(tmp_path / "epg.sqlite"), tmp_path / "epgwork",
                      download=lambda url, dest: (_ for _ in ()).throw(RuntimeError("kein Netz im Test")),
                      clock=lambda: NOW)
     sources = Sources()  # Sender-Id -> {"height": ..., "width": ..., "fps": ..., "vindex": ...}: was die Quelle "hat"
-    app = create_app(settings, client=client, playlist=playlist, transcoder=tx, caster=caster,
+    app = create_app(settings, client=client, playlist=playlist, store=store, transcoder=tx, caster=caster,
                      encoders=ENCODERS, epg=epg, ts_stream=ts, source_probe=lambda ch: sources.get(ch.id, {}), slate_bytes=b"SLATE", **app_kwargs)
     test_client = TestClient(app)
     test_client.post("/api/slate", json={"mode": slate})    # die meisten Tests wollen die Streams unverändert (ohne Übergangsbild)
     return SimpleNamespace(client=test_client, app=app, seen=seen, tx=tx, caster=caster, settings=settings, epg=epg,
-                           lists=lists, ts=ts, sources=sources)
+                           lists=lists, ts=ts, sources=sources, store=store)
 
 
 @pytest.fixture

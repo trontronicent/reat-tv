@@ -1,5 +1,7 @@
 venv/
 data/
+ideas.md
+TASK13-HANDOFF.md
 start.local.ps1
 __pycache__/
 .pytest_cache/

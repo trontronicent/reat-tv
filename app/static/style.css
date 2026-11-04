@@ -160,20 +160,28 @@ ol.plexnote { padding-left: 20px; display: grid; gap: 2px; }
 main.guide-mode #guide { display: flex; }
 main.guide-mode .filters, main.guide-mode #hint, main.guide-mode #list,
 main.help-mode .filters, main.help-mode #hint, main.help-mode #list,
-main.settings-mode .filters, main.settings-mode #hint, main.settings-mode #list { display: none; }
-main.guide-mode, main.help-mode, main.settings-mode { grid-template-columns: minmax(0, 1fr); grid-auto-rows: min-content; overflow-y: auto; align-content: start; }
+main.settings-mode .filters, main.settings-mode #hint, main.settings-mode #list,
+main.dvr-mode .filters, main.dvr-mode #hint, main.dvr-mode #list { display: none; }
+main.guide-mode, main.help-mode, main.settings-mode, main.dvr-mode { grid-template-columns: minmax(0, 1fr); grid-auto-rows: min-content; overflow-y: auto; align-content: start; }
 
 /* ---------- Hilfe ---------- */
 .emptylist { padding: 24px 16px; color: var(--mute); text-align: center; font-size: 14px; }
 #boxbar.unset #stopBtn, #boxbar.unset .volbox { display: none; }
-#help, #settings { width: 100%; max-width: 980px; }
+#help, #settings, #dvr { width: 100%; max-width: 980px; }
 #help { display: none; flex-direction: column; gap: 12px; min-height: 0; }
 main.help-mode #help { display: flex; }
-main.help-mode #right, main.settings-mode #right { display: none; }
+main.help-mode #right, main.settings-mode #right, main.dvr-mode #right { display: none; }
 
 /* ---------- Einstellungen ---------- */
 #settings { display: none; flex-direction: column; gap: 12px; min-height: 0; }
 main.settings-mode #settings { display: flex; }
+#dvr { display: none; flex-direction: column; gap: 12px; min-height: 0; }
+main.dvr-mode #dvr { display: flex; }
+.dvrform { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px 12px; align-items: end; }
+.dvrform label { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+.dvrrow { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.dvrname small { display: block; color: var(--mute); }
+.dvrbtns { display: flex; gap: 6px; flex-shrink: 0; }
 .sub-off { display: none !important; }
 body:not(.watching) .screen { display: none; }
 .savedf { display: flex; gap: 6px; align-items: center; min-width: 0; }
@@ -422,11 +430,11 @@ dialog[open] { animation: dlgin .16s ease-out; }
     font-size: 11px; letter-spacing: .04em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
   /* --- Ansichten: immer nur eine --- */
-  main, main.guide-mode, main.help-mode, main.settings-mode { display: block; padding: 0 max(0px, env(safe-area-inset-right, 0px)) calc(var(--mini-h) + var(--safe-b)) max(0px, env(safe-area-inset-left, 0px)); overflow: visible; }
+  main, main.guide-mode, main.help-mode, main.settings-mode, main.dvr-mode { display: block; padding: 0 max(0px, env(safe-area-inset-right, 0px)) calc(var(--mini-h) + var(--safe-b)) max(0px, env(safe-area-inset-left, 0px)); overflow: visible; }
   body[data-view="player"] #left { display: none; }
   body:not([data-view="player"]) #right { display: none; }
-  main.guide-mode #left, main.help-mode #left, main.settings-mode #left { padding: 10px 10px 0; }
-  main.help-mode #help, main.settings-mode #settings { padding-bottom: 20px; }
+  main.guide-mode #left, main.help-mode #left, main.settings-mode #left, main.dvr-mode #left { padding: 10px 10px 0; }
+  main.help-mode #help, main.settings-mode #settings, main.dvr-mode #dvr { padding-bottom: 20px; }
 
   /* --- Senderliste: Suche oben, der Rest des Bildschirms ist die Liste --- */
   body[data-view="list"] { overflow: hidden; }
@@ -554,3 +562,19 @@ dialog[open] { animation: dlgin .16s ease-out; }
   :root { --bar: 48px; }
   .appbtn { width: 40px; height: 40px; min-height: 40px; }
 }
+
+/* ---------- Aufnahmen: Liste + Player ---------- */
+#dvrList h4 { margin: 14px 0 4px; font: 600 12px var(--head); letter-spacing: .1em; text-transform: uppercase; color: var(--cyan); }
+#dvrList h4:first-child { margin-top: 0; }
+.dvrrow { padding: 10px 8px; border-radius: 4px; }
+.dvrrow:hover { background: #ffffff08; }
+.dvrname { min-width: 0; overflow-wrap: anywhere; }
+.dvrname b { color: var(--cyan); font: 600 12px var(--mono); margin-right: 6px; }
+.dvrbtns button, .dvrbtns a { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; }
+.dvrplay { padding: 6px 14px; }
+.dvrplay svg { width: 14px; height: 14px; fill: currentColor; }
+#recDlg { width: min(94vw, 900px); }
+#recDlgForm { display: flex; flex-direction: column; gap: 10px; padding: 18px; position: relative; }
+#recDlgTitle { margin: 0 32px 0 0; font: 600 16px var(--head); overflow-wrap: anywhere; }
+#recVideo { width: 100%; max-height: 70vh; background: #000; border-radius: 4px; }
+#recDownload { text-decoration: none; }
