@@ -118,7 +118,7 @@ def test_tick_marks_failed_when_ffmpeg_exits_nonzero_on_remux(tmp_path):
     assert rec_after["status"] == "failed" and "boom" in rec_after["error"]
 
 
-def test_tick_moves_to_remuxing_when_ffmpeg_died_early(tmp_path):
+def test_tick_restarts_ffmpeg_into_new_part_when_it_died_early(tmp_path):
     popen = FakePopen()
     store, sched = make_scheduler(tmp_path, popen=popen, clock=lambda: NOW)
     rec = {"id": "r4", "channel_id": "zdf", "title": "x", "source": "manual",
@@ -130,8 +130,24 @@ def test_tick_moves_to_remuxing_when_ffmpeg_died_early(tmp_path):
     sched._procs["r4"] = proc
     proc.returncode = 1                 # ffmpeg died on its own, long before stop_ts
     asyncio.run(sched.tick())
-    assert store.get_recording("r4")["status"] in ("remuxing", "completed", "failed")
-    assert "r4" not in sched._procs
+    assert store.get_recording("r4")["status"] == "recording"
+    assert sched._procs["r4"] is not proc          # a fresh ffmpeg took over
+    assert sched._popen.calls[-1].cmd[-1].endswith("r4.part1.ts")
+
+
+def test_failed_remux_keeps_the_raw_ts(tmp_path):
+    store, sched = make_scheduler(tmp_path, run=FakeRun(returncode=1, stderr=b"boom"), clock=lambda: NOW)
+    (tmp_path / "recordings").mkdir()
+    ts = tmp_path / "recordings" / "r6.ts"
+    ts.write_bytes(b"x" * 10)
+    rec = {"id": "r6", "channel_id": "zdf", "title": "x", "source": "manual",
+          "start": NOW, "stop": NOW, "pad_start_min": 0, "pad_end_min": 0,
+          "start_ts": NOW, "stop_ts": NOW, "status": "recording",
+          "file_path": None, "error": None, "created_at": NOW}
+    store.add_recording(rec)
+    asyncio.run(sched.tick())
+    assert store.get_recording("r6")["status"] == "failed"
+    assert ts.exists()
 
 
 def test_cancel_stops_process_and_removes_entry(tmp_path):

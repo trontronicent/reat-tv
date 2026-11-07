@@ -113,3 +113,10 @@ def test_probe_content_type():
     assert make(hls_response).get("/probe").json() == {"ct": CAST_HLS}
     raw = lambda _r: httpx.Response(200, headers={"content-type": "video/mp2t"}, content=b"\x47" * 100)
     assert make(raw, "http://up.example/stream").get("/probe").json() == {"ct": CAST_TS}
+
+
+def test_rewrite_survives_a_line_with_a_stray_bracket():
+    text = "#EXTM3U\n#EXTINF:4,\nhttp://[broken/a.ts\n#EXTINF:4,\nseg2.ts\n"
+    out = rewrite_m3u8(text, BASE, "cid").splitlines()
+    assert proxy_url("http://up.example/live/seg2.ts", "cid") in out
+    assert not any("broken" in line for line in out)

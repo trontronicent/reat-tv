@@ -214,6 +214,8 @@ class HttpSource:
         self.media_url: str | None = None
 
     async def _get(self, url: str):
+        if not url.lower().startswith(("http://", "https://")):
+            return None     # empty/broken source address (e.g. a link plugin that delivered nothing)
         r = await self.client.get(url, headers=self.headers, timeout=15)
         return r if r.status_code == 200 else None
 

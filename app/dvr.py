@@ -22,6 +22,7 @@ WARMUP_SECONDS = 60          # the relay must be past its slate/ramp-up phase at
 MIN_OUTPUT_BYTES = 100_000   # a remuxed file smaller than this means the source never really delivered anything
 STOP_TIMEOUT = 10            # seconds to let ffmpeg end gracefully before killing it
 REMUX_TIMEOUT = 120
+MAX_RESTARTS = 5             # how often a dead recording ffmpeg is restarted (into a new part file) before giving up
 
 
 def new_recording(channel_id: str, title: str, start: int, stop: int, *, channel_name: str = "", source: str = "manual",
@@ -67,6 +68,8 @@ class DvrScheduler:
         self.store, self.client, self.settings = store, client, settings
         self._popen, self._run, self._clock = popen, run, clock
         self._procs: dict[str, object] = {}     # recording id -> ffmpeg process handle, while "recording"
+        self._logs: dict[str, object] = {}      # recording id -> open ffmpeg stderr log file
+        self._restarts: dict[str, int] = {}     # recording id -> how often its ffmpeg was restarted
 
     def _stream_url(self, channel_id: str) -> str:
         return f"http://127.0.0.1:{self.settings.app_port}/stream/{channel_id}.m3u8"
@@ -82,18 +85,43 @@ class DvrScheduler:
         except httpx.HTTPError:
             pass   # next tick tries again; by start_ts the relay is warm either way (same path a player uses)
 
-    def _start_recording(self, rec: dict) -> None:
-        out = self.recordings_dir() / f"{rec['id']}.ts"
+    def _part_paths(self, rec_id: str) -> list[Path]:
+        """All .ts parts of a recording on disk, in order: <id>.ts, <id>.part1.ts, <id>.part2.ts ..."""
+        d = self.recordings_dir()
+        cands = [d / f"{rec_id}.ts", *[d / f"{rec_id}.part{i}.ts" for i in range(1, MAX_RESTARTS + 1)]]
+        return [p for p in cands if p.is_file()]
+
+    def _start_recording(self, rec: dict, part: int = 0) -> None:
+        name = f"{rec['id']}.ts" if part == 0 else f"{rec['id']}.part{part}.ts"
+        out = self.recordings_dir() / name
         cmd = [self.settings.ffmpeg, "-hide_banner", "-loglevel", "warning", "-nostdin",
               "-i", self._stream_url(rec["channel_id"]), "-c", "copy", "-f", "mpegts", str(out)]
         log.info("DVR %s: recording %s -> %s", rec["id"], rec["channel_id"], out)
+        try:    # ffmpeg's own warnings/errors used to be thrown away; keep them to see why a recording ends
+            logf = open(self.recordings_dir() / f"{rec['id']}.ffmpeg.log", "ab")
+        except OSError:
+            logf = None
+        old = self._logs.pop(rec["id"], None)
+        if old is not None:
+            old.close()
+        if logf is not None:
+            self._logs[rec["id"]] = logf
         self._procs[rec["id"]] = self._popen(
-            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=logf if logf is not None else subprocess.DEVNULL,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+    def _close_log(self, rec_id: str, remove: bool = False) -> None:
+        f = self._logs.pop(rec_id, None)
+        if f is not None:
+            f.close()
+        if remove:
+            (self.recordings_dir() / f"{rec_id}.ffmpeg.log").unlink(missing_ok=True)
 
     def _stop_recording(self, rec_id: str) -> None:
         proc = self._procs.pop(rec_id, None)
         if proc is None:
+            self._close_log(rec_id)
             return
         try:
             proc.terminate()
@@ -103,25 +131,40 @@ class DvrScheduler:
                 proc.kill()
             except Exception:
                 pass
+        self._close_log(rec_id)
 
     def _remux(self, rec: dict) -> tuple[str, str | None, str | None]:
         """-> (status, file_path, error). Runs in a worker thread (see tick()) - ffmpeg -c copy is fast
-        but not instant, and this must not block the event loop."""
-        ts_path = self.recordings_dir() / f"{rec['id']}.ts"
+        but not instant, and this must not block the event loop. The raw .ts parts are only deleted once
+        the remux worked, so a failed one can still be rescued by hand."""
+        # no part on disk: still let ffmpeg try the plain .ts, it reports the real error
+        parts = self._part_paths(rec["id"]) or [self.recordings_dir() / f"{rec['id']}.ts"]
         mp4_path = self.recordings_dir() / f"{rec['id']}.mp4"
-        comment = f"{rec.get('channel_name') or rec['channel_id']} – {rec['title']}"
-        cmd = [self.settings.ffmpeg, "-hide_banner", "-loglevel", "warning", "-y", "-i", str(ts_path),
-              "-c", "copy", "-metadata", f"comment={comment}", str(mp4_path)]
+        source = str(parts[0]) if len(parts) == 1 else "concat:" + "|".join(str(p) for p in parts)
+        comment = f"{rec.get('channel_name') or rec['channel_id']} \u2013 {rec['title']}"
+        cmd = [self.settings.ffmpeg, "-hide_banner", "-loglevel", "warning", "-y",
+               "-fflags", "+genpts+discardcorrupt", "-i", source,
+               "-c", "copy", "-metadata", f"comment={comment}", str(mp4_path)]
         try:
             result = self._run(cmd, capture_output=True, timeout=REMUX_TIMEOUT)
         except (OSError, subprocess.TimeoutExpired) as e:
             return "failed", None, str(e)
-        ts_path.unlink(missing_ok=True)
+        big_enough = mp4_path.is_file() and mp4_path.stat().st_size >= MIN_OUTPUT_BYTES
         if result.returncode != 0:
-            return "failed", None, (result.stderr or b"").decode("utf-8", "replace")[-500:]
-        if not mp4_path.is_file() or mp4_path.stat().st_size < MIN_OUTPUT_BYTES:
+            err = (result.stderr or b"").decode("utf-8", "replace")[-500:]
+            if big_enough:      # damaged stretch in the recording, but most of it is there: keep it
+                log.warning("DVR %s: remux ended with errors, keeping the partial file: %s", rec["id"], err)
+                return "completed", str(mp4_path), "Teilweise besch\u00e4digt: " + err
             mp4_path.unlink(missing_ok=True)
+            return "failed", None, err
+        if not big_enough:
+            mp4_path.unlink(missing_ok=True)
+            for p in parts:
+                p.unlink(missing_ok=True)
             return "failed", None, "Aufnahme ist leer (Quelle nicht erreichbar?)"
+        for p in parts:
+            p.unlink(missing_ok=True)
+        self._close_log(rec["id"], remove=True)
         return "completed", str(mp4_path), None
 
     async def tick(self) -> None:
@@ -142,7 +185,15 @@ class DvrScheduler:
                 self._start_recording(rec)
                 self.store.update_recording(rec["id"], status="recording")
             elif nxt == "remuxing":
+                if alive is False and now < rec["stop_ts"] and self._restarts.get(rec["id"], 0) < MAX_RESTARTS:
+                    n = self._restarts[rec["id"]] = self._restarts.get(rec["id"], 0) + 1
+                    log.warning("DVR %s: ffmpeg ended early (exit %s), restarting as part %d",
+                                rec["id"], proc.poll(), n)
+                    self._stop_recording(rec["id"])
+                    self._start_recording(rec, part=n)
+                    continue
                 self._stop_recording(rec["id"])
+                self._restarts.pop(rec["id"], None)
                 self.store.update_recording(rec["id"], status="remuxing")
                 status, path, error = await asyncio.to_thread(self._remux, rec)
                 self.store.update_recording(rec["id"], status=status, file_path=path, error=error)

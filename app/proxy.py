@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 from urllib.parse import quote, urljoin, urlsplit
 
@@ -8,6 +9,8 @@ from fastapi import HTTPException
 from fastapi.responses import Response, StreamingResponse
 
 from app.playlist import Channel
+
+log = logging.getLogger("proxy")
 
 DEFAULT_UA = "VLC/3.0.20 LibVLC/3.0.20"
 HLS_TYPE = "application/vnd.apple.mpegurl"
@@ -20,6 +23,15 @@ def proxy_url(target: str, channel_id: str) -> str:
     return f"/p?u={quote(target, safe='')}&c={channel_id}"
 
 
+def _join(base_url: str, ref: str) -> str | None:
+    """urljoin that survives junk: a stray '[' in a playlist line raises 'Invalid IPv6 URL'."""
+    try:
+        return urljoin(base_url, ref)
+    except ValueError:
+        log.warning("Playlist line skipped, not a valid URL: %.120r", ref)
+        return None
+
+
 def rewrite_m3u8(text: str, base_url: str, channel_id: str) -> str:
     out = []
     for line in text.splitlines():
@@ -27,10 +39,14 @@ def rewrite_m3u8(text: str, base_url: str, channel_id: str) -> str:
         if not s:
             out.append(line)
         elif s.startswith("#"):
-            out.append(URI_ATTR_RE.sub(
-                lambda m: f'URI="{proxy_url(urljoin(base_url, m.group(1)), channel_id)}"', line))
+            def repl(m):
+                u = _join(base_url, m.group(1))
+                return m.group(0) if u is None else f'URI="{proxy_url(u, channel_id)}"'
+            out.append(URI_ATTR_RE.sub(repl, line))
         else:
-            out.append(proxy_url(urljoin(base_url, s), channel_id))
+            u = _join(base_url, s)
+            if u is not None:       # an unusable line is dropped, the rest of the playlist still plays
+                out.append(proxy_url(u, channel_id))
     return "\n".join(out) + "\n"
 
 
