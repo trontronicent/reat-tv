@@ -14,7 +14,14 @@ def set_q(env, target, tier, height):
 def test_defaults_change_nothing(env):
     q = env.client.get("/api/quality").json()
     assert q["targets"] == {t: {"tier": "off", "height": 0} for t in ("browser", "box", "plex")}
-    assert q["tiers"] == ["off", "good", "best"] and q["heights"] == [0, 1080, 1440, 2160] and q["ai"] is False
+    assert q["tiers"] == ["off", "good", "best"] and q["heights"] == [0, 720, 1080, 1440, 2160] and q["ai"] is False
+
+
+def test_original_and_720_can_be_saved_with_a_tier(env):
+    set_q(env, "box", "good", 0)
+    set_q(env, "plex", "good", 720)
+    q = env.client.get("/api/quality").json()["targets"]
+    assert q["box"] == {"tier": "good", "height": 0} and q["plex"] == {"tier": "good", "height": 720}
 
 
 def test_settings_are_saved_per_target(env):

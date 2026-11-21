@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import http.server
 import logging
 import re
 import shutil
 import subprocess
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.logsetup import mask
@@ -53,12 +54,18 @@ def codec_args(encoder: str, family: str = "h264") -> tuple[str, list[str]]:
     return codec, extra
 
 
-def hls_args(outdir: Path) -> list[str]:
+def hls_args(outdir: Path | str) -> list[str]:
     """A keyframe every two seconds, HLS with a short list (the upscaling encoder uses this too)."""
-    return ["-g", "50", "-force_key_frames", "expr:gte(t,n_forced*2)",
-            "-f", "hls", "-hls_time", "2", "-hls_list_size", "6",
-            "-hls_flags", "delete_segments+independent_segments",
-            "-hls_segment_filename", str(outdir / "seg%05d.ts"), str(outdir / "index.m3u8")]
+    base = [
+        "-g", "50", "-force_key_frames", "expr:gte(t,n_forced*2)",
+        "-f", "hls", "-hls_time", "2", "-hls_list_size", "12",
+        "-hls_flags", "delete_segments+independent_segments",
+    ]
+    if isinstance(outdir, str) and outdir.startswith(("http://", "https://")):
+        url = outdir.rstrip("/")
+        return [*base, "-method", "PUT", "-hls_segment_filename", f"{url}/seg%05d.ts", f"{url}/index.m3u8"]
+    p = Path(outdir)
+    return [*base, "-hls_segment_filename", str(p / "seg%05d.ts"), str(p / "index.m3u8")]
 
 
 def scale_args(spec) -> list[str]:
@@ -67,7 +74,7 @@ def scale_args(spec) -> list[str]:
     return ["-vf", spec.vf, "-b:v", f"{k}k", "-maxrate", f"{int(k * 1.25)}k", "-bufsize", f"{k * 2}k"]
 
 
-def build_cmd(ffmpeg: str, channel: Channel, encoder: str, outdir: Path, spec=None) -> list[str]:
+def build_cmd(ffmpeg: str, channel: Channel, encoder: str, outdir: Path | str, spec=None) -> list[str]:
     codec, extra = codec_args(encoder, spec.codec if spec else "h264")
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "warning", "-nostdin",
            "-user_agent", channel.user_agent or DEFAULT_UA]
@@ -100,6 +107,7 @@ def build_ts_cmd(ffmpeg: str, channel: Channel, spec=None, encoder: str = "nvenc
         cmd += ["-referer", channel.referrer]
     # short analysis and no pre-buffering: faster first byte (DASH opens all levels, which otherwise costs seconds)
     cmd += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
+            "-rw_timeout", "10000000",
             "-analyzeduration", "1000000", "-probesize", "500000",
             "-fflags", "+genpts+discardcorrupt+nobuffer", "-i", channel.url]
     if not channel.is_dash:  # with DASH ffmpeg picks the best level itself (0:v:0 would be the smallest)
@@ -119,6 +127,73 @@ def rewrite_tx_playlist(text: str, cid: str) -> str:  # cid = job key
     return "\n".join(out) + "\n"
 
 
+MAX_SEGMENTS = 18
+
+
+def _read_body(handler: http.server.BaseHTTPRequestHandler) -> bytes:
+    te = handler.headers.get("Transfer-Encoding", "")
+    if "chunked" in te.lower():
+        buf = bytearray()
+        while True:
+            line = handler.rfile.readline()
+            if not line:
+                break
+            size = int(line.split(b";", 1)[0].strip() or b"0", 16)
+            if size == 0:
+                handler.rfile.readline()
+                break
+            buf.extend(handler.rfile.read(size))
+            handler.rfile.readline()
+        return bytes(buf)
+    cl = int(handler.headers.get("Content-Length") or 0)
+    return handler.rfile.read(cl) if cl > 0 else b""
+
+
+class _HlsSink(http.server.ThreadingHTTPServer):
+    """Local HTTP endpoint so ffmpeg can write HLS playlists and segments straight into RAM."""
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, manager: TranscodeManager):
+        self.manager = manager
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_PUT(self):
+                parts = self.path.lstrip("/").split("/")
+                data = _read_body(self)
+                if len(parts) == 3:
+                    key, gen_s, name = parts
+                    try:
+                        manager._put(key, int(gen_s), name, data)
+                    except ValueError:
+                        pass
+                self.send_response(200)
+                self.end_headers()
+
+            def do_DELETE(self):
+                parts = self.path.lstrip("/").split("/")
+                if len(parts) == 3:
+                    key, gen_s, name = parts
+                    try:
+                        manager._delete(key, int(gen_s), name)
+                    except ValueError:
+                        pass
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, format, *args):
+                pass
+
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.port = self.server_address[1]
+        self._thread = threading.Thread(target=self.serve_forever, daemon=True)
+        self._thread.start()
+
+    def close(self) -> None:
+        self.shutdown()
+        self.server_close()
+
+
 @dataclass
 class _Job:
     proc: object
@@ -128,19 +203,50 @@ class _Job:
     log: object
     ai: bool = False
     started: float = 0.0
+    gen: int = 0
+    playlist: str | None = None
+    segments: dict[str, bytes] = field(default_factory=dict)
 
 
 class TranscodeManager:
     def __init__(self, ffmpeg: str, work_dir: Path | str, idle_seconds: int = 30,
-                 popen=subprocess.Popen, clock=time.monotonic, ai_launch=None):
+                 popen=subprocess.Popen, clock=time.monotonic, ai_launch=None, in_memory: bool = True):
         self.ffmpeg = ffmpeg
         self.work_dir = Path(work_dir)
         self.idle_seconds = idle_seconds
         self._popen = popen
         self._ai_launch = ai_launch      # (channel, encoder, spec, dir, log) -> process; for the "Hochwertig" tier
         self._clock = clock
+        self._in_memory = in_memory
         self._jobs: dict[str, _Job] = {}
         self._lock = threading.RLock()
+        self._sink: _HlsSink | None = None
+        self._gen = 0
+
+    def _ensure_sink(self) -> str:
+        if self._sink is None:
+            self._sink = _HlsSink(self)
+        return f"http://127.0.0.1:{self._sink.port}"
+
+    def _put(self, key: str, gen: int, name: str, data: bytes) -> None:
+        if not NAME_RE.match(name):
+            return
+        with self._lock:
+            job = self._jobs.get(key)
+            if not job or job.gen != gen:
+                return
+            if name == "index.m3u8":
+                job.playlist = data.decode("utf-8", errors="replace")
+            else:
+                job.segments[name] = data
+                while len(job.segments) > MAX_SEGMENTS:
+                    del job.segments[next(iter(job.segments))]
+
+    def _delete(self, key: str, gen: int, name: str) -> None:
+        with self._lock:
+            job = self._jobs.get(key)
+            if job and job.gen == gen:
+                job.segments.pop(name, None)
 
     def ensure(self, channel: Channel, encoder: str, spec=None, profile: str = "") -> None:
         key = job_key(channel.id, profile)
@@ -155,16 +261,19 @@ class TranscodeManager:
             shutil.rmtree(d, ignore_errors=True)
             d.mkdir(parents=True)
             log = open(d / "ffmpeg.log", "wb")  # noqa: SIM115 (stays open as long as the job runs)
+            self._gen += 1
+            gen = self._gen
+            target: Path | str = f"{self._ensure_sink()}/{key}/{gen}" if self._in_memory else d
             custom = bool(spec and (spec.ai or spec.pipe) and self._ai_launch)
             ai = bool(custom and spec.ai)
             if custom:
-                proc = self._ai_launch(channel, encoder, spec, d, log)
+                proc = self._ai_launch(channel, encoder, spec, target, log)
             else:
-                logger.debug("ffmpeg: %s", mask(" ".join(build_cmd(self.ffmpeg, channel, encoder, d, spec))))
-                proc = self._popen(build_cmd(self.ffmpeg, channel, encoder, d, spec),
+                logger.debug("ffmpeg: %s", mask(" ".join(build_cmd(self.ffmpeg, channel, encoder, target, spec))))
+                proc = self._popen(build_cmd(self.ffmpeg, channel, encoder, target, spec),
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log,
                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            self._jobs[key] = _Job(proc, d, encoder, self._clock(), log, ai, self._clock())
+            self._jobs[key] = _Job(proc, d, encoder, self._clock(), log, ai, self._clock(), gen)
             logger.info("Job %s started (%s, %s)", key, channel.name, encoder)
 
     def running(self) -> list[str]:
@@ -193,12 +302,16 @@ class TranscodeManager:
         return bool(job and job.proc.poll() is None)
 
     def read_playlist(self, cid: str) -> str | None:
-        job = self._jobs.get(cid)
-        if not job:
-            return None
-        self.touch(cid)
+        with self._lock:
+            job = self._jobs.get(cid)
+            if not job:
+                return None
+            self.touch(cid)
+            if job.playlist is not None:
+                return job.playlist if ".ts" in job.playlist else None
+            job_dir = job.dir
         try:
-            text = (job.dir / "index.m3u8").read_text(encoding="utf-8")
+            text = (job_dir / "index.m3u8").read_text(encoding="utf-8")
         except OSError:
             return None
         return text if ".ts" in text else None
@@ -212,6 +325,24 @@ class TranscodeManager:
             return (job.dir / "ffmpeg.log").read_text(encoding="utf-8", errors="replace")[-n:]
         except OSError:
             return ""
+
+    def read_file(self, cid: str, name: str) -> bytes | None:
+        if not CID_RE.match(cid) or not NAME_RE.match(name):
+            return None
+        with self._lock:
+            job = self._jobs.get(cid)
+            if not job:
+                return None
+            if name == "index.m3u8" and job.playlist is not None:
+                return job.playlist.encode("utf-8")
+            data = job.segments.get(name)
+            if data is not None:
+                return data
+            p = job.dir / name
+        try:
+            return p.read_bytes() if p.is_file() else None
+        except OSError:
+            return None
 
     def file_path(self, cid: str, name: str) -> Path | None:
         if not CID_RE.match(cid) or not NAME_RE.match(name):
@@ -256,3 +387,6 @@ class TranscodeManager:
         with self._lock:
             for cid in list(self._jobs):
                 self._kill(cid)
+            sink, self._sink = self._sink, None
+        if sink is not None:
+            sink.close()

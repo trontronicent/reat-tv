@@ -9,3 +9,6 @@ logs/
 *.log
 *.log.*
 .vscode/settings.json
+
+# graphify output
+graphify-out/

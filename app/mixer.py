@@ -114,9 +114,9 @@ class Mixer:
             return self.gen
 
     def stalled(self, limit: float) -> bool:
-        """Is the buffer empty, and has nothing arrived in the last `limit` seconds either?"""
+        """Is the buffer not full, and has nothing arrived in the last `limit` seconds either?"""
         with self.cond:
-            return not self.vq and self.clock() - max(self.last_seen, self.since) > limit
+            return len(self.vq) < self.max_frames and self.clock() - max(self.last_seen, self.since) > limit
 
     # ---- clock
     def _samples(self) -> int:
@@ -139,7 +139,7 @@ class Mixer:
         """One frame and its matching audio. False if the source has delivered nothing for a long time despite restarts."""
         need = self._samples() * SAMPLE_BYTES
         with self.cond:
-            if self.vq:
+            if len(self.vq) >= self.max_frames:
                 self.last_seen = self.clock()                   # (a full buffer is not a stall, even if the encoder is throttling)
             if self.live and not self.vq:                       # source paused: slate (audio stays, it waits for its frame)
                 self.live = False

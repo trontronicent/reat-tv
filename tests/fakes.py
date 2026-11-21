@@ -74,6 +74,9 @@ class FakeTranscoder:
     def log_tail(self, cid):
         return "boom"
 
+    def read_file(self, cid, name):
+        return None
+
     def file_path(self, cid, name):
         return None
 

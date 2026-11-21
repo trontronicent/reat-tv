@@ -149,8 +149,8 @@ def test_status_when_connected():
     cc = FakeCC()
     ctrl, _ = make([cc])
     ctrl.play("u", "t", "x")
-    assert ctrl.status() == {"online": True, "name": "Xiaomi TV-Box", "state": "PLAYING",
-                             "title": "ZDF", "volume": 0.5, "channel_id": "81694ead1774"}
+    assert ctrl.status() == {"online": True, "name": "Xiaomi TV-Box", "host": "192.168.137.140",
+                             "state": "PLAYING", "title": "ZDF", "volume": 0.5, "channel_id": "81694ead1774"}
 
 
 def test_status_waits_for_media_status_after_fresh_connect():
@@ -225,3 +225,72 @@ def test_a_failing_search_for_the_box_is_a_casterror():
         raise OSError("kein mDNS")
     with pytest.raises(CastError, match="Suche"):
         CastController("", "Box", prober=lambda h: False, discover=boom).resolve_host()
+
+
+def test_device_info_collects_mdns_and_eureka_details():
+    from app.cast import _device_info
+
+    c = SimpleNamespace(
+        cast_info=SimpleNamespace(
+            friendly_name="Xiaomi TV-Box",
+            host="192.168.137.142",
+            port=8009,
+            model_name="MiTV-AFMU0",
+            manufacturer="Xiaomi",
+            cast_type="cast",
+            uuid="625466a6-9520-118a-1f87-650d3e4fb2a2",
+            services=[SimpleNamespace(name="MiTV._googlecast._tcp.local.")],
+        )
+    )
+    info = _device_info(c, eureka_prober=lambda h: {"firmware": "3.72.446070", "connection": "wifi", "uptime": 120})
+    assert info["name"] == "Xiaomi TV-Box"
+    assert info["manufacturer"] == "Xiaomi"
+    assert info["firmware"] == "3.72.446070"
+    assert info["connection"] == "wifi"
+    assert info["uptime"] == 120
+    assert info["services"] == ["MiTV._googlecast._tcp.local."]
+
+
+def test_status_includes_extended_device_and_media_fields():
+    cc = FakeCC()
+    cc.app_id = "CC1AD845"
+    cc.app_display_name = "Default Media Receiver"
+    cc.cast_info = SimpleNamespace(model_name="MiTV-AFMU0", manufacturer="Xiaomi")
+    cc.status.volume_muted = False
+    cc.status.is_stand_by = False
+    cc.media_controller.status.content_type = "application/vnd.apple.mpegurl"
+    cc.media_controller.status.stream_type = "LIVE"
+    ctrl, _ = make([cc])
+    st = ctrl.status()
+    assert st["app_id"] == "CC1AD845"
+    assert st["app_name"] == "Default Media Receiver"
+    assert st["model"] == "MiTV-AFMU0"
+    assert st["media"]["stream_type"] == "LIVE"
+
+
+def test_status_rediscovers_box_when_ip_changes():
+    cc = FakeCC()
+    made = []
+    ctrl = CastController(
+        "192.168.137.140", "Xiaomi TV-Box",
+        factory=lambda h, n: made.append(h) or cc,
+        prober=lambda host: host == "192.168.137.142",
+        discover=lambda name: "192.168.137.142",
+    )
+    st = ctrl.status()
+    assert st["online"] is True
+    assert st["host"] == "192.168.137.142"
+    assert ctrl.host == "192.168.137.142"
+    assert made == ["192.168.137.142"]
+
+
+def test_status_throttles_discovery_when_box_stays_offline():
+    calls = []
+    ctrl = CastController(
+        "192.168.137.140", "Xiaomi TV-Box",
+        prober=lambda host: False,
+        discover=lambda name: calls.append(name) or None,
+    )
+    assert ctrl.status()["online"] is False
+    assert ctrl.status()["online"] is False
+    assert calls == ["Xiaomi TV-Box"]

@@ -16,7 +16,7 @@ FRAME_RATE_RE = re.compile(r"FRAME-RATE=([\d.]+)")
 
 TARGETS = ("browser", "box", "plex")
 TIERS = ("off", "good", "best")             # off, Lanczos, Real-ESRGAN
-HEIGHTS = (0, 1080, 1440, 2160)             # 0 = original
+HEIGHTS = (0, 720, 1080, 1440, 2160)        # 0 = original
 AUTO = "auto"                               # browser only: target height from screen size
 
 # Target bitrate in kbit/s by codec and height. Without a fixed rate NVENC would crush the upscaled image again.

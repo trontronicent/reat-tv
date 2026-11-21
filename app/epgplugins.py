@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -136,7 +137,9 @@ def resolve(plugin: Plugin, channel: Channel, work_dir: Path, timeout: float = L
 def _execute(plugin: Plugin, task: dict, work_dir: Path, timeout: float, max_output: int) -> list:
     """Run the plugin and read its lines. Raises RuntimeError if it fails, hangs, or delivers too much."""
     work_dir.mkdir(parents=True, exist_ok=True)
-    out, err, job = (work_dir / f"{plugin.path.stem}.{name}" for name in ("jsonl", "err", "job"))
+    # Unique per call: link renewal and the guide fetch can run the same plugin at the same time.
+    token = uuid.uuid4().hex[:8]
+    out, err, job = (work_dir / f"{plugin.path.stem}.{token}.{name}" for name in ("jsonl", "err", "job"))
     job.write_text(json.dumps(task), encoding="utf-8")
     try:
         with open(job, "rb") as stdin, open(err, "wb") as stderr:

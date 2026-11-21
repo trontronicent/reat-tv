@@ -67,7 +67,7 @@ def worker_cmd(cfg: SrConfig, spec) -> list[str]:
     return [cfg.python, str(WORKER), "--model", cfg.model, "--in", f"{sw}x{sh}", "--out", f"{ow}x{oh}"]
 
 
-def encode_cmd(ffmpeg: str, encoder: str, spec, outdir: Path, port: int) -> list[str]:
+def encode_cmd(ffmpeg: str, encoder: str, spec, outdir: Path | str, port: int) -> list[str]:
     """Frames from the model (yuv420p) plus audio from the decoder -> HLS. Audio is only passed through."""
     ow, oh = spec.out_size
     codec, extra = codec_args(encoder, spec.codec)
@@ -151,7 +151,7 @@ class Pipeline:
                 pass
 
 
-def launch(cfg: SrConfig, ffmpeg: str, ch: Channel, encoder: str, spec, outdir: Path, log, popen=subprocess.Popen,
+def launch(cfg: SrConfig, ffmpeg: str, ch: Channel, encoder: str, spec, outdir: Path | str, log, popen=subprocess.Popen,
            is_listening=is_listening, sleep=time.sleep) -> Pipeline:
     port = free_port()
     r1, w1 = os.pipe()          # decoder -> model

@@ -6,9 +6,12 @@ program guide as XMLTV. The channel list is the favorites; PLEX_TAG follows each
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
+import logging
 import re
 import subprocess
+import threading
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import AsyncIterator, Callable
@@ -16,6 +19,8 @@ from datetime import datetime, timezone
 
 from app.playlist import Channel
 from app.transcode import build_ts_cmd
+
+log = logging.getLogger("plex")
 
 PLEX_TAG = "[Reat TV]"
 TUNERS = 3                       # concurrent streams we offer Plex
@@ -89,12 +94,30 @@ def build_xmltv(channels: list[tuple[int, str, str]], programmes: dict[int, list
     return b'<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(tv, encoding="utf-8")
 
 
-def ffmpeg_ts_stream(ffmpeg: str, encoder: str | Callable[[], str] = "nvenc") -> TsStream:
+def _drain_stderr(pipe, channel_name: str) -> None:
+    """Forward non-empty ffmpeg stderr lines to the application log until the pipe closes."""
+    try:
+        for raw in iter(pipe.readline, b""):
+            line = raw.decode("utf-8", errors="replace").strip()
+            if line:
+                log.warning("Plex ffmpeg (%s): %s", channel_name, line)
+    except OSError:
+        pass
+    finally:
+        with contextlib.suppress(OSError):
+            pipe.close()
+
+
+def ffmpeg_ts_stream(ffmpeg: str, encoder: str | Callable[[], str] = "nvenc", popen=subprocess.Popen) -> TsStream:
     """Async generator that serves a channel's source as MPEG-TS via ffmpeg (without re-encoding).
     If it's closed (Plex disconnects), ffmpeg is terminated."""
     async def stream(ch: Channel, spec=None) -> AsyncIterator[bytes]:
-        proc = subprocess.Popen(build_ts_cmd(ffmpeg, ch, spec, encoder() if callable(encoder) else encoder), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        proc = popen(build_ts_cmd(ffmpeg, ch, spec, encoder() if callable(encoder) else encoder),
+                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        err_thread = threading.Thread(target=_drain_stderr, args=(proc.stderr, ch.name), daemon=True) if proc.stderr else None
+        if err_thread:
+            err_thread.start()
         try:
             while True:
                 chunk = await asyncio.to_thread(proc.stdout.read1, TS_CHUNK)
@@ -104,6 +127,8 @@ def ffmpeg_ts_stream(ffmpeg: str, encoder: str | Callable[[], str] = "nvenc") ->
         finally:
             proc.kill()
             await asyncio.to_thread(proc.wait)
+            if err_thread:
+                await asyncio.to_thread(err_thread.join, 1.0)
     return stream
 
 

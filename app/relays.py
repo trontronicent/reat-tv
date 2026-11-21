@@ -41,7 +41,7 @@ class RelayHub:
 
     def _local_source(self, key: str) -> relay.LocalSource:
         tx = self.transcoder
-        return relay.LocalSource(lambda: tx.read_playlist(key), lambda name: (tx.file_path(key, name) or Path("")).read_bytes(),
+        return relay.LocalSource(lambda: tx.read_playlist(key), lambda name: tx.read_file(key, name),
                                  alive=lambda: tx.is_alive(key))
 
     async def _open(self, ch: Channel, key: str, p, spec, pb, profile: str) -> relay.Relay | None:

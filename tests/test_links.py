@@ -171,6 +171,18 @@ def test_a_bad_answer_is_refused(tmp_path, answer):
         epgplugins.resolve(p, CH, tmp_path / "w")
 
 
+def test_parallel_runs_of_one_plugin_do_not_share_files(tmp_path):
+    """Link renewal and the guide fetch may run the same plugin at the same time: each needs its own files."""
+    import dataclasses
+    from concurrent.futures import ThreadPoolExecutor
+    p = plugin_file(tmp_path, 'import time\ndef stream_url(ctx):\n    time.sleep(1)\n'
+                              '    return ctx.channel.origin + "/neu.m3u8"\n')
+    chans = [dataclasses.replace(CH, id=f"c{i}", origin=f"https://quelle.example/{i}") for i in range(4)]
+    with ThreadPoolExecutor(4) as pool:
+        answers = list(pool.map(lambda c: epgplugins.resolve(p, c, tmp_path / "w")[0], chans))
+    assert answers == [f"https://quelle.example/{i}/neu.m3u8" for i in range(4)]
+
+
 def test_a_guide_plugin_without_fetch_is_no_error(tmp_path):
     p = plugin_file(tmp_path, "def stream_url(ctx):\n    return None\n")
     assert epgplugins.run(p, [CH], 0, 1, tmp_path / "w") == []

@@ -236,6 +236,7 @@ I18N.de = {
   'q.tier.best': 'Hochwertig',
   'q.tier.bestNo': 'Hochwertig (nicht verfügbar)',
   'q.h.0': 'Original',
+  'q.h.720': '720p',
   'q.h.1080': '1080p',
   'q.h.1440': '1440p',
   'q.h.2160': '4K',

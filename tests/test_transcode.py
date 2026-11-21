@@ -184,3 +184,37 @@ def test_stop_all(tmp_path):
     m.ensure(CH, "cpu")
     m.stop_all()
     assert procs[0].terminated is True
+
+
+def test_in_memory_sink_receives_put_and_evicts_old_segments(tmp_path):
+    import urllib.request
+
+    m, procs, _ = make(tmp_path)
+    m.ensure(CH, "cpu")
+    try:
+        out_url = procs[0].cmd[-1]
+        assert out_url.startswith("http://127.0.0.1:") and out_url.endswith("/index.m3u8")
+        base = out_url.rsplit("/", 1)[0]
+
+        for i in range(21):
+            req = urllib.request.Request(f"{base}/seg{i:05d}.ts", data=f"data-{i}".encode(), method="PUT")
+            with urllib.request.urlopen(req, timeout=2) as r:
+                assert r.status == 200
+        req = urllib.request.Request(out_url, data=b"#EXTM3U\n#EXTINF:2,\nseg00020.ts\n", method="PUT")
+        with urllib.request.urlopen(req, timeout=2) as r:
+            assert r.status == 200
+
+        assert "seg00020.ts" in m.read_playlist(CID)
+        assert m.read_file(CID, "seg00020.ts") == b"data-20"
+        assert m.read_file(CID, "seg00000.ts") is None  # älteste Segmente aus Ringpuffer verdrängt
+        assert not (tmp_path / CID / "seg00020.ts").exists()
+        assert not (tmp_path / CID / "index.m3u8").exists()
+
+        # Stale generation PUT after restart is ignored
+        m.ensure(CH, "nvenc")
+        req_old = urllib.request.Request(f"{base}/seg00099.ts", data=b"stale", method="PUT")
+        with urllib.request.urlopen(req_old, timeout=2) as r:
+            assert r.status == 200
+        assert m.read_file(CID, "seg00099.ts") is None
+    finally:
+        m.stop_all()

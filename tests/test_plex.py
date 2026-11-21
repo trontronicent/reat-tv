@@ -163,9 +163,42 @@ def test_ts_cmd_remuxes_without_reencoding():
     assert cmd[cmd.index("-c") + 1] == "copy" and cmd[-1] == "pipe:1" and "mpegts" in cmd
     assert ["-map", "0:v:0?", "-map", "0:a:0?"] == [x for i, x in enumerate(cmd) if x == "-map" or cmd[i - 1] == "-map"]
     assert "-reconnect" in cmd
+    assert cmd[cmd.index("-rw_timeout") + 1] == "10000000"
     assert cmd[cmd.index("-probesize") + 1] == "500000" and "nobuffer" in cmd[cmd.index("-fflags") + 1]  # schneller Start
 
 
 def test_ts_cmd_lets_ffmpeg_pick_the_best_dash_variant():
     ch = Channel(id="b" * 12, name="vox", url="https://cdn.example/vox.mpd")
     assert "-map" not in build_ts_cmd("ffmpeg", ch)
+
+
+def test_ffmpeg_ts_stream_logs_stderr_warnings(caplog):
+    import asyncio
+    import io
+    import logging
+
+    class _FakeProc:
+        def __init__(self):
+            self.stdout = io.BytesIO(b"ts-chunk")
+            self.stderr = io.BytesIO(b"[hls @ 0x1] keepalive request failed\n\n")
+            self.killed = False
+
+        def kill(self):
+            self.killed = True
+
+        def wait(self):
+            return 0
+
+    proc = _FakeProc()
+    stream_fn = plex.ffmpeg_ts_stream("ffmpeg", popen=lambda *a, **kw: proc)
+    ch = Channel(id="c" * 12, name="VOX HD", url="http://up.example/vox.m3u8")
+
+    async def collect():
+        return [chunk async for chunk in stream_fn(ch)]
+
+    with caplog.at_level(logging.WARNING, logger="plex"):
+        chunks = asyncio.run(collect())
+
+    assert chunks == [b"ts-chunk"]
+    assert proc.killed
+    assert any("Plex ffmpeg (VOX HD): [hls @ 0x1] keepalive request failed" in r.message for r in caplog.records)

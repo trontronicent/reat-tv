@@ -1,14 +1,20 @@
 from __future__ import annotations
 
+import json
+import logging
 import re
 import socket
 import threading
 import time
+import urllib.request
 import uuid
+
+log = logging.getLogger("cast")
 
 ACTIVE_STATES = {"PLAYING", "BUFFERING", "PAUSED", "LOADING"}
 MEDIA_STATUS_WAIT = 2.0  # seconds status() waits for the media status after a fresh connection
-STREAM_RE =re.compile(r"/stream/([0-9a-f]{12})\.m3u8")
+DISCOVER_COOLDOWN = 30.0  # seconds between mDNS rediscovery attempts while status() sees the box offline
+STREAM_RE = re.compile(r"/stream/([0-9a-f]{12})\.m3u8")
 
 
 class CastError(Exception):
@@ -46,13 +52,61 @@ def _default_discover(name: str) -> str | None:
         browser.stop_discovery()
 
 
+def _probe_eureka(host: str, timeout: float = 1.5) -> dict:
+    """Best-effort query of Chromecast / Android TV local HTTP info endpoint on port 8008."""
+    try:
+        with urllib.request.urlopen(f"http://{host}:8008/setup/eureka_info?options=detail", timeout=timeout) as r:
+            raw = json.loads(r.read(65536).decode("utf-8", errors="replace"))
+    except Exception:
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    out: dict = {}
+    fw = raw.get("cast_build_revision") or raw.get("build_version")
+    if fw:
+        out["firmware"] = str(fw)
+    if raw.get("locale"):
+        out["locale"] = str(raw["locale"])
+    if "ethernet_connected" in raw:
+        out["connection"] = "ethernet" if raw["ethernet_connected"] else "wifi"
+    if isinstance(raw.get("uptime"), (int, float)):
+        out["uptime"] = round(raw["uptime"])
+    if "has_update" in raw:
+        out["has_update"] = bool(raw["has_update"])
+    if isinstance(raw.get("version"), int):
+        out["eureka_version"] = raw["version"]
+    mac = raw.get("mac_address")
+    if mac and mac != "00:00:00:00:00:00":
+        out["mac_address"] = str(mac)
+    if raw.get("ssid"):
+        out["ssid"] = str(raw["ssid"])
+    return out
+
+
+def _device_info(c, eureka_prober=_probe_eureka) -> dict:
+    ci = c.cast_info
+    services = sorted(getattr(s, "name", str(s)) for s in (getattr(ci, "services", None) or ()))
+    info: dict = {
+        "name": ci.friendly_name,
+        "host": ci.host,
+        "port": getattr(ci, "port", None),
+        "model": ci.model_name,
+        "manufacturer": getattr(ci, "manufacturer", None),
+        "cast_type": getattr(ci, "cast_type", None),
+        "uuid": str(ci.uuid) if getattr(ci, "uuid", None) else None,
+        "services": services,
+    }
+    if ci.host:
+        info.update(eureka_prober(ci.host))
+    return {k: v for k, v in info.items() if v is not None and v != []}
+
+
 def _default_list(timeout: float) -> list[dict]:
     import pychromecast
 
     casts, browser = pychromecast.get_chromecasts(timeout=timeout)
     try:
-        return [{"name": c.cast_info.friendly_name, "host": c.cast_info.host, "model": c.cast_info.model_name}
-                for c in casts]
+        return [_device_info(c) for c in casts]
     finally:
         browser.stop_discovery()
 
@@ -67,6 +121,7 @@ class CastController:
         self._discover = discover or _default_discover
         self._cc = None
         self._cc_host = None
+        self._last_discover = -1e9
         self._lock = threading.RLock()
 
     @property
@@ -82,6 +137,7 @@ class CastController:
         with self._lock:
             self._drop()
             self._cc_host = None
+            self._last_discover = -1e9
             self.host, self._name = host, name
 
     def list_devices(self, timeout: float = 5.0) -> list[dict]:
@@ -99,11 +155,14 @@ class CastController:
                 return self.host
             if not self._name:
                 raise CastError("TV-Box nicht erreichbar")
+            self._last_discover = time.monotonic()
             try:
                 found = self._discover(self._name)
             except Exception as e:                              # (mDNS: no network, port taken, firewall)
                 raise CastError(f"Suche nach TV-Boxen fehlgeschlagen: {e}") from e
             if found:
+                if found != self.host:
+                    log.info("TV-Box %s unter neuer IP %s gefunden", self._name, found)
                 self.host = found
                 return found
             raise CastError("TV-Box nicht erreichbar")
@@ -183,7 +242,12 @@ class CastController:
             fresh = not self._is_connected()
             if fresh:
                 if not (self.host and self._probe(self.host)):
-                    return offline
+                    if not (self._name and time.monotonic() - self._last_discover >= DISCOVER_COOLDOWN):
+                        return offline
+                    try:
+                        self.resolve_host()
+                    except CastError:
+                        return offline
                 try:
                     self._connect()
                 except CastError:
@@ -195,10 +259,38 @@ class CastController:
             state = getattr(ms, "player_state", None)
             # only while the box is actually playing, and only for streams that come from us
             channel_id = channel_from_content_id(getattr(ms, "content_id", None)) if state in ACTIVE_STATES else None
-            return {"online": True, "name": self._name, "state": state,
-                    "title": getattr(ms, "title", None),
-                    "volume": getattr(cc.status, "volume_level", None),
-                    "channel_id": channel_id}
+            media = {
+                k: v for k, v in {
+                    "content_type": getattr(ms, "content_type", None),
+                    "stream_type": getattr(ms, "stream_type", None),
+                    "current_time": getattr(ms, "current_time", None),
+                    "duration": getattr(ms, "duration", None),
+                    "idle_reason": getattr(ms, "idle_reason", None),
+                    "playback_rate": getattr(ms, "playback_rate", None),
+                }.items() if v is not None
+            }
+            ci = getattr(cc, "cast_info", None)
+            cs = getattr(cc, "status", None)
+            out = {
+                "online": True, "name": self._name, "host": self.host, "state": state,
+                "title": getattr(ms, "title", None),
+                "volume": getattr(cs, "volume_level", None),
+                "channel_id": channel_id,
+            }
+            extra = {
+                k: v for k, v in {
+                    "volume_muted": getattr(cs, "volume_muted", None),
+                    "is_stand_by": getattr(cs, "is_stand_by", None),
+                    "app_id": getattr(cc, "app_id", None),
+                    "app_name": getattr(cc, "app_display_name", None),
+                    "model": getattr(ci, "model_name", None),
+                    "manufacturer": getattr(ci, "manufacturer", None),
+                }.items() if v is not None
+            }
+            out.update(extra)
+            if media:
+                out["media"] = media
+            return out
 
     def close(self) -> None:
         with self._lock:

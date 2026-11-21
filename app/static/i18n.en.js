@@ -236,6 +236,7 @@ I18N.en = {
   'q.tier.best': 'High quality',
   'q.tier.bestNo': 'High quality (not available)',
   'q.h.0': 'Original',
+  'q.h.720': '720p',
   'q.h.1080': '1080p',
   'q.h.1440': '1440p',
   'q.h.2160': '4K',

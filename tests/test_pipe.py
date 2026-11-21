@@ -160,9 +160,20 @@ def test_a_filled_buffer_is_no_stall_even_when_the_encoder_is_slow():
     t = [0.0]
     m, v, a = make(lambda: t[0])
     t[0] = 100.0
-    m.vq.append(frame(1))
-    assert not m.stalled(mx.STALL_SECONDS)                          # solange etwas im Puffer liegt, hängt die Quelle nicht
-    m.vq.clear()
+    for i in range(m.max_frames):
+        m.vq.append(frame(i))
+    assert not m.stalled(mx.STALL_SECONDS)                          # solange der Puffer voll ist, hängt die Quelle nicht
+    m.vq.popleft()
+    assert m.stalled(mx.STALL_SECONDS)
+
+
+def test_partial_buffer_below_fill_on_slate_still_detects_stall():
+    t = [0.0]
+    m, v, a = make(lambda: t[0])
+    feed(m, frames=m.fill - 1, audio_seconds=0.5)
+    t[0] = mx.STALL_SECONDS + 1
+    assert m.tick() is True
+    assert not m.live
     assert m.stalled(mx.STALL_SECONDS)
 
 

@@ -91,7 +91,15 @@ def build(c: Core) -> APIRouter:
 
     @router.get("/tx/{cid}/{name}")
     def tx_file(cid: str, name: str):
-        path = transcoder.file_path(cid, name) if SAFE_NAME.match(name) else None
+        if not SAFE_NAME.match(name):
+            raise HTTPException(404, "Datei nicht gefunden")
+        data = transcoder.read_file(cid, name)
+        if data is not None:
+            transcoder.touch(cid)
+            book.pin(book.lookup(cid[:12]))  # cid is the job key: channel id, possibly with a profile
+            media = HLS_TYPE if name.endswith(".m3u8") else "video/mp2t"
+            return Response(data, media_type=media, headers=NO_STORE)
+        path = transcoder.file_path(cid, name)
         if path is None:
             raise HTTPException(404, "Datei nicht gefunden")
         transcoder.touch(cid)

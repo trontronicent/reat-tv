@@ -60,7 +60,7 @@ def mixer_cmd(spec, slate_file: Path, audio_in: int, audio_out: int, decoder: li
     return [*cmd, "--worker", json.dumps(worker)] if worker else cmd
 
 
-def encode_cmd(ffmpeg: str, encoder: str, spec, outdir: Path | None, audio_port: int) -> list[str]:
+def encode_cmd(ffmpeg: str, encoder: str, spec, outdir: Path | str | None, audio_port: int) -> list[str]:
     """Raw frames (stdin) and raw audio (TCP) -> HLS into `outdir`, or MPEG-TS to stdout (outdir None)."""
     ow, oh = spec.out_size
     codec, extra = codec_args(encoder, spec.codec)
@@ -78,7 +78,7 @@ def encode_cmd(ffmpeg: str, encoder: str, spec, outdir: Path | None, audio_port:
     return [*cmd, "-g", str(max(2, round(spec.fps * 2))), "-f", "mpegts", "-mpegts_flags", "+resend_headers", "-muxdelay", "0", "-muxpreload", "0", "-flush_packets", "1", "pipe:1"]
 
 
-def launch(cfg, ffmpeg: str, ch: Channel, encoder: str, spec, outdir: Path | None, log, slate_file: Path,
+def launch(cfg, ffmpeg: str, ch: Channel, encoder: str, spec, outdir: Path | str | None, log, slate_file: Path,
            popen=subprocess.Popen, is_listening=is_listening, sleep=time.sleep) -> Pipeline:
     """Starts the encoder (listens) and the mixer (listens, connects, then starts the decoder and, if
     needed, the model itself).

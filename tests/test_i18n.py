@@ -46,7 +46,7 @@ def test_every_key_used_in_page_and_script_exists():
         used.add(f"addr.{kind}")
     for tier in ("off", "good", "best", "bestNo"):
         used.add(f"q.tier.{tier}")
-    for h in ("0", "1080", "1440", "2160", "auto"):
+    for h in ("0", "720", "1080", "1440", "2160", "auto"):
         used.add(f"q.h.{h}")
     for tg in ("browser", "box", "plex"):
         used.add(f"q.{tg}")

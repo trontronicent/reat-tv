@@ -25,9 +25,11 @@ $('#qualityRows').addEventListener('change', async (e) => {
   if (!row) return;
   const tier = row.querySelector('.qtier').value;
   const hv = row.querySelector('.qheight').value;
-  const height = hv === 'auto' ? 'auto' : Number(hv);
+  let height = hv === 'auto' ? 'auto' : Number(hv);
+  // Nur beim Einschalten der Stufe (Aus -> Gut/Hochwertig) 1080p vorschlagen; eine bewusst gewählte Zielauflösung bleibt, auch "Original".
+  if (e.target.classList.contains('qtier') && tier !== 'off' && height === 0 && quality.targets[row.dataset.target].tier === 'off') height = 1080;
   try {
-    await api('/api/quality', { target: row.dataset.target, tier, height: tier !== 'off' && height === 0 ? 1080 : height });
+    await api('/api/quality', { target: row.dataset.target, tier, height });
     say(t('q.saved'));
   } catch (err) { say(err.message, true); }
   loadQuality();
@@ -122,7 +124,11 @@ function renderBoxCard() {
   const devs = boxList ? boxList.devices.slice() : [];
   if ((cur.host || cur.name) && !devs.some((d) => d.host === cur.host)) devs.unshift({ host: cur.host, name: cur.name || cur.host });
   sel.innerHTML = `<option value="">${esc(t('bx.none'))}</option>` +
-    devs.map((d) => `<option value="${esc(d.host)}" data-name="${esc(d.name)}">${esc(d.name)} · ${esc(d.host)}</option>`).join('');
+    devs.map((d) => {
+      const extra = [d.model, d.firmware ? `fw ${d.firmware}` : '', d.connection].filter(Boolean).join(', ');
+      const label = extra ? `${d.name} · ${d.host} (${extra})` : `${d.name} · ${d.host}`;
+      return `<option value="${esc(d.host)}" data-name="${esc(d.name)}">${esc(label)}</option>`;
+    }).join('');
   sel.value = cur.host || '';
   $('#boxHint').textContent = cur.host || cur.name ? t('bx.current', { name: cur.name || '-', host: cur.host || '-' }) : t('bx.unset');
 }
