@@ -126,9 +126,12 @@ def build_ts_cmd(ffmpeg: str, channel: Channel, spec=None, encoder: str = "nvenc
 
 
 def rewrite_tx_playlist(text: str, cid: str) -> str:  # cid = job key
-    out = []
+    out, has_start = [], "#EXT-X-START:" in text
     for line in text.splitlines():
         s = line.strip()
+        if not has_start and s.startswith("#EXTINF:"):
+            out.append("#EXT-X-START:TIME-OFFSET=-6.0")
+            has_start = True
         if s.startswith("#EXT-X-MAP:") and 'URI="init.mp4"' in s:
             out.append(line.replace('URI="init.mp4"', f'URI="/tx/{cid}/init.mp4"'))
         else:

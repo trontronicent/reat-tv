@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "1.08"
+VERSION = "1.08.1"
 
 
 @dataclass

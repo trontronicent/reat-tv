@@ -25,7 +25,8 @@ def build(c: Core) -> APIRouter:
     router = APIRouter()
     planner, transcoder, book = c.planner, c.transcoder, c.book
 
-    async def serve_transcoded(ch: Channel, encoder: str | None, spec=None, profile: str = "", fmt: str = "mpegts") -> Response:
+    async def serve_transcoded(ch: Channel, encoder: str | None, spec=None, profile: str = "", fmt: str = "mpegts",
+                               min_segments: int = 1) -> Response:
         if not encoder:
             raise HTTPException(400, "Kein Encoder verfügbar")
         kw = {"fmt": fmt} if fmt != "mpegts" else {}
@@ -35,7 +36,7 @@ def build(c: Core) -> APIRouter:
         deadline = loop.time() + START_SECONDS
         while True:
             text = transcoder.read_playlist(key)
-            if text:
+            if text and text.count("#EXTINF:") >= min_segments:
                 return Response(rewrite_tx_playlist(text, key), media_type=HLS_TYPE, headers=NO_STORE)
             if not transcoder.is_alive(key):
                 raise HTTPException(502, "ffmpeg beendet: " + transcoder.log_tail(key))
@@ -64,8 +65,9 @@ def build(c: Core) -> APIRouter:
                 return Response(text, media_type=HLS_TYPE, headers=NO_STORE)
         if not p.encodes and fmt != "fmp4":
             return await proxy_response(c.client, ch.url, ch)
+        min_seg = 3 if target == "box" else 1
         try:
-            return await serve_transcoded(ch, pb["encoder"], spec, upscale.profile_of(p, spec), fmt=fmt)
+            return await serve_transcoded(ch, pb["encoder"], spec, upscale.profile_of(p, spec), fmt=fmt, min_segments=min_seg)
         except HTTPException as exc:
             if spec is None or not (spec.ai or spec.pipe):
                 raise
@@ -75,7 +77,7 @@ def build(c: Core) -> APIRouter:
         if spec.pipe:
             planner.pipe_bad[ch.id] = time.monotonic() # ditto: continue without the pipeline (prebuffer path)
         p, spec, pb = await planner.plan_for(ch, target, sh)
-        return await serve_transcoded(ch, pb["encoder"], spec, upscale.profile_of(p, spec), fmt=fmt)
+        return await serve_transcoded(ch, pb["encoder"], spec, upscale.profile_of(p, spec), fmt=fmt, min_segments=min_seg)
 
     @router.get("/relay/{key}/{seq}.ts")
     def relay_segment(key: str, seq: int):
