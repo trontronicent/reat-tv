@@ -34,8 +34,45 @@ class RevalidatedStatic(StaticFiles):
 
 
 def start_background(c: Core) -> None:
+    def on_stall(cid: str) -> None:
+        if stab := c.activity.record_stall(cid):
+            c.store.set_stability(cid, stab)
+            log.info("Stability: %s downgraded to %s (%s stalls)", cid, stab["cat"], stab["stalls"])
+
+    c.relays.on_stall = on_stall
+    plex_log = c.settings.data_dir / "pipe-plex.log"
+    plex_pos = [plex_log.stat().st_size if plex_log.exists() else 0]
+
+    def check_plex_stalls() -> None:
+        piped = set(c.activity.plex_piped.values())
+        if not piped or not plex_log.exists():
+            try:
+                plex_pos[0] = plex_log.stat().st_size
+            except OSError:
+                pass
+            return
+        try:
+            size = plex_log.stat().st_size
+            if size < plex_pos[0]:
+                plex_pos[0] = 0
+            if size > plex_pos[0]:
+                with open(plex_log, "rb") as f:
+                    f.seek(plex_pos[0])
+                    chunk = f.read(size - plex_pos[0])
+                plex_pos[0] = size
+                hits = chunk.decode("utf-8", "replace").count("mixer: source:")
+                for _ in range(hits):
+                    for cid in piped:
+                        on_stall(cid)
+        except OSError:
+            pass
+
     async def sampler():
         await asyncio.to_thread(c.numbers.sample, c.activity.stream_count())
+        await asyncio.to_thread(check_plex_stalls)
+        for cid, stab in c.activity.tick_stability():
+            await asyncio.to_thread(c.store.set_stability, cid, stab)
+            log.info("Stability: %s promoted to %s (%s s)", cid, stab["cat"], stab["s"])
 
     async def reaper():
         c.transcoder.reap()

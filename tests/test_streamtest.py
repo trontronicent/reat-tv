@@ -232,3 +232,66 @@ def test_api_test_never_starts_ffmpeg_or_touches_the_box(env):
     env.client.post("/api/playback", json={"id": ZDF, "mode": "transcode"})
     env.client.post("/api/test", json={"id": ZDF})
     assert env.tx.started == [] and env.caster.calls == []
+
+
+def test_classify_stability():
+    from app.streamtest import classify_stability
+    assert classify_stability(60.0, 0, 0, 0, 0.0, 1) == "offline"
+    assert classify_stability(60.0, 5_000_000, 15, 0, 0.0, 0) == "stable"
+    assert classify_stability(60.0, 3_000_000, 8, 1, 12.0, 0) == "unstable"
+    assert classify_stability(60.0, 1_000_000, 3, 2, 26.0, 0) == "unusable"
+    assert classify_stability(60.0, 1_000_000, 3, 3, 15.0, 0) == "unusable"
+    assert classify_stability(60.0, 1_000_000, 3, 0, 0.0, 3) == "unusable"
+
+
+def test_check_stability_hls_stable_and_stalled():
+    from app.streamtest import check_stability
+    t = [0.0]
+    seq = [100]
+
+    async def fake_sleep(dt):
+        t[0] += dt
+
+    def hls_ok(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith(".m3u8"):
+            s = seq[0]
+            seq[0] += 1
+            body = f"#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:{s}\n#EXTINF:4.0,\nseg{s}.ts\n"
+            return httpx.Response(200, text=body, headers={"content-type": "application/vnd.apple.mpegurl"})
+        return httpx.Response(200, content=TS)
+
+    async def go_ok():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(hls_ok)) as c:
+            return await check_stability(c, CH, duration=6.0, poll_interval=2.0, stall_after=5.0,
+                                         sleep=fake_sleep, clock=lambda: t[0])
+
+    r_ok = asyncio.run(go_ok())
+    assert r_ok["ok"] and r_ok["stability"] == "stable"
+    assert r_ok["stalls"] == 0 and r_ok["errors"] == 0 and r_ok["segments"] >= 2
+    assert r_ok["info"]["stab"]["cat"] == "stable"
+
+    # Frozen playlist (same segment repeated): triggers stall -> unstable/unusable
+    t[0] = 0.0
+
+    def hls_frozen(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith(".m3u8"):
+            body = "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:1\n#EXTINF:4.0,\nseg1.ts\n"
+            return httpx.Response(200, text=body, headers={"content-type": "application/vnd.apple.mpegurl"})
+        return httpx.Response(200, content=TS)
+
+    async def go_frozen():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(hls_frozen)) as c:
+            return await check_stability(c, CH, duration=10.0, poll_interval=2.0, stall_after=4.0,
+                                         sleep=fake_sleep, clock=lambda: t[0])
+
+    r_frozen = asyncio.run(go_frozen())
+    assert r_frozen["ok"] and r_frozen["stalls"] >= 1
+    assert r_frozen["stability"] in ("unstable", "unusable")
+
+
+def test_api_test_extended_endpoint(env):
+    assert env.client.post("/api/test/extended", json={"id": "nope"}).status_code == 404
+    r = env.client.post("/api/test/extended", json={"id": ZDF, "duration": 1.0})
+    assert r.status_code == 200
+    assert r.json()["stability"] == "offline"
+    assert r.json()["ok"] is False

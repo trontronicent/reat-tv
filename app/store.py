@@ -135,6 +135,18 @@ class Store:
         """Stream properties (resolution, bitrates, codecs) from the last successful test."""
         return self._info.get(cid)
 
+    def set_stability(self, cid: str, stab: dict) -> None:
+        """Update only the stability classification of a channel without discarding probe metadata."""
+        with self._lock:
+            info = dict(self._info.get(cid) or {})
+            if info.get("stab") == stab:
+                return
+            info["stab"] = stab
+            self._info[cid] = info
+            if stab.get("cat") != "offline" and self._d["offline"].pop(cid, None) is not None:
+                self._save()
+            self._save_info()
+
     def set_checks(self, results: list[tuple]) -> None:
         """Apply test results (id, ok, error message[, properties]), with at most one save each.
         A success clears the offline marker; a failure drops stale properties."""

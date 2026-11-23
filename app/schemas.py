@@ -8,6 +8,11 @@ class IdBody(BaseModel):
     id: str
 
 
+class ExtendedTestBody(BaseModel):
+    id: str
+    duration: float = 60.0
+
+
 class IdsBody(BaseModel):
     ids: list[str]
 

@@ -60,7 +60,8 @@ def mixer_cmd(spec, slate_file: Path, audio_in: int, audio_out: int, decoder: li
     return [*cmd, "--worker", json.dumps(worker)] if worker else cmd
 
 
-def encode_cmd(ffmpeg: str, encoder: str, spec, outdir: Path | str | None, audio_port: int) -> list[str]:
+def encode_cmd(ffmpeg: str, encoder: str, spec, outdir: Path | str | None, audio_port: int, hls_time: int = 2,
+               fmt: str = "mpegts") -> list[str]:
     """Raw frames (stdin) and raw audio (TCP) -> HLS into `outdir`, or MPEG-TS to stdout (outdir None)."""
     ow, oh = spec.out_size
     codec, extra = codec_args(encoder, spec.codec)
@@ -74,22 +75,24 @@ def encode_cmd(ffmpeg: str, encoder: str, spec, outdir: Path | str | None, audio
            "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
            "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2"]
     if outdir is not None:
-        return cmd + hls_args(outdir)
+        return cmd + hls_args(outdir, hls_time, fmt)
     return [*cmd, "-g", str(max(2, round(spec.fps * 2))), "-f", "mpegts", "-mpegts_flags", "+resend_headers", "-muxdelay", "0", "-muxpreload", "0", "-flush_packets", "1", "pipe:1"]
 
 
 def launch(cfg, ffmpeg: str, ch: Channel, encoder: str, spec, outdir: Path | str | None, log, slate_file: Path,
-           popen=subprocess.Popen, is_listening=is_listening, sleep=time.sleep) -> Pipeline:
+           popen=subprocess.Popen, is_listening=is_listening, sleep=time.sleep, hls_time: int = 2,
+           fmt: str = "mpegts") -> Pipeline:
     """Starts the encoder (listens) and the mixer (listens, connects, then starts the decoder and, if
     needed, the model itself).
     `cfg` is the model environment (only needed if spec.ai)."""
     port_enc, port_mix = free_port(), free_port()
     logger.debug("Pipeline %s: Decoder %s", ch.name, mask(" ".join(decode_cmd(ffmpeg, ch, spec, port_mix))))
+    logger.debug("Pipeline %s: Encoder %s", ch.name, " ".join(encode_cmd(ffmpeg, encoder, spec, outdir, port_enc, hls_time, fmt)))
     r_mix, w_mix = os.pipe()               # mixer -> encoder
     procs: list = []
     out = subprocess.PIPE if outdir is None else subprocess.DEVNULL
     try:
-        enc = popen(encode_cmd(ffmpeg, encoder, spec, outdir, port_enc), stdin=r_mix, stdout=out, stderr=log,
+        enc = popen(encode_cmd(ffmpeg, encoder, spec, outdir, port_enc, hls_time, fmt), stdin=r_mix, stdout=out, stderr=log,
                     creationflags=NO_WINDOW)
         procs.insert(0, enc)
         for _ in range(100):
@@ -130,12 +133,17 @@ def open_log(path: Path, limit: int = 5_000_000):
     return open(path, "ab")
 
 
-def ts_stream(ffmpeg: str, encoder, cfg, slate_file, workdir: Path, chunk: int = 65536, popen=subprocess.Popen):
+def ts_stream(ffmpeg: str, encoder, cfg, slate_file, workdir: Path, chunk: int = 65536, popen=subprocess.Popen, origin=None):
     """Like plex.ffmpeg_ts_stream, but via the pipeline: async generator with MPEG-TS (logo first, then the channel)."""
     async def stream(ch: Channel, spec) -> AsyncIterator[bytes]:
+        src_ch, src_spec = origin.acquire(ch, spec) if origin is not None else (ch, spec)
+        enc = encoder() if callable(encoder) else encoder
         log = open_log(workdir / "pipe-plex.log")
-        pipeline = await asyncio.to_thread(launch, cfg, ffmpeg, ch, encoder() if callable(encoder) else encoder, spec, None, log,
-                                           slate_file(spec), popen=popen)
+        log.write(f"\n--- {time.strftime('%Y-%m-%d %H:%M:%S')} {ch.name} ({enc}) ---\n".encode("utf-8"))
+        log.flush()
+        logger.info("Plex pipeline %s started (%s)", ch.name, enc)
+        pipeline = await asyncio.to_thread(launch, cfg, ffmpeg, src_ch, enc, src_spec, None, log,
+                                           slate_file(src_spec), popen=popen)
         try:
             while True:
                 data = await asyncio.to_thread(pipeline.encoder.stdout.read1, chunk)
@@ -143,6 +151,9 @@ def ts_stream(ffmpeg: str, encoder, cfg, slate_file, workdir: Path, chunk: int =
                     return
                 yield data
         finally:
+            rc = pipeline.encoder.poll()
+            if rc not in (None, 0):
+                logger.warning("Plex pipeline %s: encoder exited with code %s", ch.name, rc)
             pipeline.kill()
             await asyncio.to_thread(pipeline.wait)
             log.close()

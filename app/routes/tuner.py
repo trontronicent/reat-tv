@@ -219,14 +219,18 @@ def build(c: Core) -> APIRouter:
             activity.tuners_busy -= 1
             raise
         use_pipe = spec is not None and spec.pipe and await planner.ensure_frame(spec)
+        log.info("Plex: %s requested (no. %s, %s, %s)", ch.name, num, "pipeline" if use_pipe else "direct", _pb["encoder"] or "copy")
         gen = c.ts_stream(ch, spec if (p.scales or use_pipe) else None)
+        timed_out = False
         try:
             first = await asyncio.wait_for(anext(gen, None), plex.FIRST_BYTES_TIMEOUT)
         except asyncio.TimeoutError:
-            first = None
+            first, timed_out = None, True
         if not first:  # source delivers nothing (offline, blocked): Plex should see an error, not an empty stream
             activity.tuners_busy -= 1
             await gen.aclose()
+            reason = f"timeout after {plex.FIRST_BYTES_TIMEOUT:g}s" if timed_out else "no data (stream ended)"
+            log.warning("Plex: %s (no. %s, %s) failed: %s", ch.name, num, "pipeline" if use_pipe else "direct", reason)
             raise HTTPException(502, "Quelle liefert keine Daten")
         log.info("Plex: %s playing (no. %s, %s)", ch.name, num, "pipeline" if use_pipe else "direct")
 

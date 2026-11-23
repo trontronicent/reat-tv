@@ -235,6 +235,15 @@
           <button id="boxScan" class="ghost" type="button" data-i18n="bx.scan">Im Netz suchen</button>
         </div>
         <p class="hnote" id="boxHint"></p>
+        <div class="autorow" style="margin-top:8px">
+          <label for="boxProfile" data-i18n="bx.profile">Cast-Profil</label>
+          <select id="boxProfile" aria-label="Cast-Profil" data-i18n-attr="aria-label:bx.profile">
+            <option value="auto" data-i18n="bx.profAuto">Automatisch (Xiaomi -> fMP4)</option>
+            <option value="standard" data-i18n="bx.profStd">Standard (MPEG-TS)</option>
+            <option value="fmp4" data-i18n="bx.profFmp4">fMP4 (Xiaomi / Android TV)</option>
+          </select>
+        </div>
+        <p class="hnote" id="boxProfileHint"></p>
       </section>
 
       <section data-sub="net" class="hcard" id="plexAddrCard">
@@ -348,6 +357,7 @@
         <button id="unwatchBtn" class="ghost" disabled data-i18n="btn.unwatch" data-i18n-attr="title:btn.unwatchTip">■ Hier stoppen</button>
         <button id="castBtn" class="primary" disabled data-i18n="btn.cast">⎘ Auf TV-Box streamen</button>
         <button id="testBtn" class="ghost" disabled data-i18n="btn.test" data-i18n-attr="title:btn.testTip">Stream testen</button>
+        <button id="extTestBtn" class="ghost" disabled data-i18n="btn.extTest" data-i18n-attr="title:btn.extTestTip">1-Min-Test</button>
         <button id="retry" class="warn" hidden data-i18n="btn.retry">Neu kodieren</button>
       </div>
     </div>

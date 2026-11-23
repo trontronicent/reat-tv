@@ -13,7 +13,7 @@ from fastapi import HTTPException, Request
 from app import access, logsetup, netutil, pipe, plex, sr, stats
 from app import autostart as autostart_mod
 from app.activity import Activity
-from app.cast import CastController
+from app.cast import CastController, is_xiaomi_box
 from app.channels import ChannelBook
 from app.dvr import DvrScheduler
 from app.epg import COUNTRIES, DEFAULT_COUNTRIES, EpgService
@@ -73,6 +73,17 @@ class Core:
             raise HTTPException(404, "Sender nicht gefunden")
         return ch
 
+    def cast_profile_mode(self) -> str:
+        mode = self.store.get_setting("cast_profile") or "auto"
+        return mode if mode in ("auto", "standard", "fmp4") else "auto"
+
+    def effective_cast_profile(self) -> str:
+        mode = self.cast_profile_mode()
+        if mode in ("standard", "fmp4"):
+            return mode
+        return "fmp4" if is_xiaomi_box("", getattr(self.caster, "manufacturer", ""),
+                                       getattr(self.caster, "model", "")) else "standard"
+
     def selected_countries(self) -> list[str]:
         return [c for c in self.store.get_setting("epg_countries", list(DEFAULT_COUNTRIES)) if c in COUNTRIES]
 
@@ -103,13 +114,15 @@ def build_core(settings: Settings, *, client=None, playlist=None, store=None, tr
     planner = Planner(settings, store, book, client, encoders, source_probe, sr_ready, slate_bytes)
     sr_cfg = planner.sr_cfg
 
-    def start_job(ch, enc, spec, d, log):
+    def start_job(ch, enc, spec, d, log, fmt="mpegts"):
         """Pipeline for the transcoder: with mixer and logo ("always") or just the model ("high quality")."""
         if spec.pipe:
-            return pipe.launch(sr_cfg, settings.ffmpeg, ch, enc, spec, d, log, planner.frame_for(spec))
+            return pipe.launch(sr_cfg, settings.ffmpeg, ch, enc, spec, d, log, planner.frame_for(spec),
+                               hls_time=transcoder.hls_time, fmt=fmt)
         return sr.launch(sr_cfg, settings.ffmpeg, ch, enc, spec, d, log)
 
-    transcoder = transcoder or TranscodeManager(settings.ffmpeg, settings.data_dir / "tx", settings.idle_seconds, ai_launch=start_job)
+    transcoder = transcoder or TranscodeManager(settings.ffmpeg, settings.data_dir / "tx", settings.idle_seconds,
+                                                ai_launch=start_job, hls_time=2)
     planner.transcoder = transcoder
     background = Background()
     relays = RelayHub(planner, transcoder, client, background, slate_bytes)

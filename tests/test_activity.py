@@ -111,3 +111,30 @@ def test_switching_away_also_drops_the_logo_playlist(slate_env):
 @pytest.fixture
 def slate_env(tmp_path):
     return build_env(tmp_path, slate="light")
+
+
+def test_runtime_stability_promotes_to_top_and_downgrades_on_stalls(tmp_path):
+    from app.activity import TOP_SECONDS, Activity
+    from app.store import Store
+
+    act = Activity(lambda _cid: None)
+    act.plex_playing[1] = ZDF
+    assert act.tick_stability(now=0.0) == []
+    assert act.tick_stability(now=TOP_SECONDS - 1) == []
+    promoted = act.tick_stability(now=TOP_SECONDS)
+    assert len(promoted) == 1 and promoted[0][0] == ZDF and promoted[0][1]["cat"] == "top"
+    assert act.tick_stability(now=TOP_SECONDS + 10) == []  # nicht doppelt auslösen
+
+    # Mehrfache Aussetzer stufen herab und setzen den Top-Timer zurück
+    assert act.record_stall(ZDF, now=400.0) is None
+    st2 = act.record_stall(ZDF, now=410.0)
+    assert st2 and st2["cat"] == "unstable"
+    st3 = act.record_stall(ZDF, now=420.0)
+    assert st3 and st3["cat"] == "unusable"
+
+    # Store.set_stability behält bestehende Kanal-Infos (z. B. Auflösung)
+    store = Store(tmp_path / "store.json")
+    store.set_checks([(ZDF, True, None, {"h": 1080, "vc": "H.264"})])
+    store.set_stability(ZDF, promoted[0][1])
+    info = store.info_for(ZDF)
+    assert info["h"] == 1080 and info["stab"]["cat"] == "top"

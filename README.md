@@ -7,7 +7,7 @@
 **Your self-hosted IPTV hub for Windows.**<br>
 Browse M3U channel lists, watch in the browser, cast to your TV, and use it all as a live TV tuner in Plex.
 
-![Version](https://img.shields.io/badge/version-1.07-19e3c2?style=flat-square)
+![Version](https://img.shields.io/badge/version-1.08-19e3c2?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078d4?style=flat-square)
 ![Python](https://img.shields.io/badge/python-3.10%2B-3776ab?style=flat-square&logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)
@@ -27,10 +27,10 @@ Browse M3U channel lists, watch in the browser, cast to your TV, and use it all 
 | | |
 | --- | --- |
 | 📺 **Watch anywhere** | Play channels in any browser on your network, with a dedicated phone layout. |
-| 📡 **Cast to your TV** | Send streams to any Google Cast device, such as Chromecast or an Android TV box. |
+| 📡 **Cast to your TV** | Send streams to any Google Cast device (MPEG-TS and fMP4 profiles, with Xiaomi auto-detection and shared Browser/Box jobs). |
 | 🎬 **Plex Live TV** | Reat TV appears as a network tuner. Your favorites become Plex channels with a guide. |
 | 🗓️ **Program guide** | EPG data from Pluto TV, epgshare01 and your own JSON or Python plugins, refreshed daily. |
-| 🩺 **Stream tests** | Test whole lists quickly, hide offline channels, and save your own filters. |
+| 🩺 **Stream tests** | Quick list checks, a 1-minute stability test, automatic live stability grading (`★ Top`, `Stable`, `Unstable`, `Unusable`), and custom filters. |
 | 📋 **Saved lists** | Every playlist URL is kept, so you can reload, refresh or test it with one click. |
 | 🖼️ **Seamless transition picture** | A logo bridges slow sources and stalls instead of a frozen player or an error. |
 | ✨ **Upscaling** | Lanczos on the GPU, or optional Real-ESRGAN for standard definition channels. |

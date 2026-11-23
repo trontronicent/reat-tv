@@ -108,11 +108,12 @@ def _drain_stderr(pipe, channel_name: str) -> None:
             pipe.close()
 
 
-def ffmpeg_ts_stream(ffmpeg: str, encoder: str | Callable[[], str] = "nvenc", popen=subprocess.Popen) -> TsStream:
+def ffmpeg_ts_stream(ffmpeg: str, encoder: str | Callable[[], str] = "nvenc", popen=subprocess.Popen, origin=None) -> TsStream:
     """Async generator that serves a channel's source as MPEG-TS via ffmpeg (without re-encoding).
     If it's closed (Plex disconnects), ffmpeg is terminated."""
     async def stream(ch: Channel, spec=None) -> AsyncIterator[bytes]:
-        proc = popen(build_ts_cmd(ffmpeg, ch, spec, encoder() if callable(encoder) else encoder),
+        src_ch, src_spec = origin.acquire(ch, spec) if origin is not None else (ch, spec)
+        proc = popen(build_ts_cmd(ffmpeg, src_ch, src_spec, encoder() if callable(encoder) else encoder),
                      stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         err_thread = threading.Thread(target=_drain_stderr, args=(proc.stderr, ch.name), daemon=True) if proc.stderr else None

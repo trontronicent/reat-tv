@@ -9,7 +9,7 @@ import time
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse, Response
 
-from app import upscale
+from app import logsetup, upscale
 from app.core import Core
 from app.playlist import Channel
 from app.proxy import HLS_TYPE, is_local_target, proxy_response
@@ -25,10 +25,11 @@ def build(c: Core) -> APIRouter:
     router = APIRouter()
     planner, transcoder, book = c.planner, c.transcoder, c.book
 
-    async def serve_transcoded(ch: Channel, encoder: str | None, spec=None, profile: str = "") -> Response:
+    async def serve_transcoded(ch: Channel, encoder: str | None, spec=None, profile: str = "", fmt: str = "mpegts") -> Response:
         if not encoder:
             raise HTTPException(400, "Kein Encoder verfügbar")
-        await asyncio.to_thread(transcoder.ensure, ch, encoder, spec, profile)   # (starts processes, waits for ports)
+        kw = {"fmt": fmt} if fmt != "mpegts" else {}
+        await asyncio.to_thread(transcoder.ensure, ch, encoder, spec, profile, **kw)   # (starts processes, waits for ports)
         key = f"{ch.id}-{profile}" if profile else ch.id
         loop = asyncio.get_running_loop()
         deadline = loop.time() + START_SECONDS
@@ -53,24 +54,28 @@ def build(c: Core) -> APIRouter:
         if spec is not None and spec.pipe and not await planner.ensure_frame(spec):
             planner.pipe_bad[ch.id] = time.monotonic()      # no slate frame (no Pillow): continue without the pipeline
             p, spec, pb = await planner.plan_for(ch, target, sh)
-        if planner.slate_mode() != "off" and not (spec is not None and spec.pipe):   # ("always": only for channels outside the pipeline)
+        use_fmp4 = c.effective_cast_profile() == "fmp4" and (
+            target == "box" or (p.encodes and (planner.slate_mode() == "off" or (spec is not None and spec.pipe)))
+        )
+        fmt = "fmp4" if use_fmp4 else "mpegts"
+        if fmt != "fmp4" and planner.slate_mode() != "off" and not (spec is not None and spec.pipe):   # ("always": only for channels outside the pipeline)
             text = await c.relays.playlist(ch, p, spec, pb)
             if text is not None:
                 return Response(text, media_type=HLS_TYPE, headers=NO_STORE)
-        if not p.encodes:
+        if not p.encodes and fmt != "fmp4":
             return await proxy_response(c.client, ch.url, ch)
         try:
-            return await serve_transcoded(ch, pb["encoder"], spec, upscale.profile_of(p, spec))
-        except HTTPException:
+            return await serve_transcoded(ch, pb["encoder"], spec, upscale.profile_of(p, spec), fmt=fmt)
+        except HTTPException as exc:
             if spec is None or not (spec.ai or spec.pipe):
                 raise
-        log.warning("%s: pipeline failed, falling back without it", ch.name)
+            log.warning("%s: pipeline failed (%s), falling back without it", ch.name, logsetup.english(str(exc.detail)))
         if spec.ai:
             planner.ai_bad[ch.id] = time.monotonic()   # e.g. source has no audio: continue with Lanczos
         if spec.pipe:
             planner.pipe_bad[ch.id] = time.monotonic() # ditto: continue without the pipeline (prebuffer path)
         p, spec, pb = await planner.plan_for(ch, target, sh)
-        return await serve_transcoded(ch, pb["encoder"], spec, upscale.profile_of(p, spec))
+        return await serve_transcoded(ch, pb["encoder"], spec, upscale.profile_of(p, spec), fmt=fmt)
 
     @router.get("/relay/{key}/{seq}.ts")
     def relay_segment(key: str, seq: int):
@@ -97,7 +102,7 @@ def build(c: Core) -> APIRouter:
         if data is not None:
             transcoder.touch(cid)
             book.pin(book.lookup(cid[:12]))  # cid is the job key: channel id, possibly with a profile
-            media = HLS_TYPE if name.endswith(".m3u8") else "video/mp2t"
+            media = "video/mp4" if name.endswith((".mp4", ".m4s")) else HLS_TYPE if name.endswith(".m3u8") else "video/mp2t"
             return Response(data, media_type=media, headers=NO_STORE)
         path = transcoder.file_path(cid, name)
         if path is None:

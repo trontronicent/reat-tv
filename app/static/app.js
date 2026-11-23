@@ -293,6 +293,11 @@ function infoBadges(c) {
     out.push(`<span class="mi" title="${esc(tip)}">${ICON_AUD}${i.ac ? `<span>${esc(i.ac)}</span>` : ''}` +
       `${i.abr ? `<span class="opt">${fmtBrShort(i.abr)}</span>` : ''}</span>`);
   }
+  if (i.stab && i.stab.cat) {
+    const cat = t(`stab.${i.stab.cat}`);
+    const tip = t('stab.tip', { ...i.stab, cat });
+    out.push(`<span class="stab ${esc(i.stab.cat)}" title="${esc(tip)}">${esc(cat)}</span>`);
+  }
   return out.join('');
 }
 
@@ -706,6 +711,7 @@ async function select(c) {
   document.body.classList.add('has-sel');
   $('#watchBtn').disabled = false;
   $('#testBtn').disabled = false;
+  $('#extTestBtn').disabled = false;
   $('#castBtn').disabled = !castUsable();
   $('#retry').hidden = true;
   say('');
@@ -912,6 +918,30 @@ async function testStream() {
   btn.disabled = !selected;
 }
 $('#testBtn').onclick = testStream;
+async function testStreamExtended() {
+  if (!selected) return;
+  const btn = $('#extTestBtn');
+  const testBtn = $('#testBtn');
+  const name = selected.name;
+  btn.disabled = true;
+  testBtn.disabled = true;
+  say(t('say.extTesting', { name }));
+  const id = selected.id;
+  try {
+    const r = await api('/api/test/extended', { id });
+    if (applyResult(id, r)) redrawMarks();
+    if (r.ok) {
+      const cat = t(`stab.${r.stability}`);
+      say(t('say.extTestOk', {
+        name, cat, stalls: r.stalls, stall_s: r.stall_seconds, err: r.errors,
+        mb: (r.bytes / 1048576).toFixed(1), sec: (r.ms / 1000).toFixed(0),
+      }), r.stability === 'unusable');
+    } else say(t('say.testBad', { name, err: serverMsg(r.error) }), true);
+  } catch (e) { say(t('say.testFail', { err: e.message }), true); }
+  btn.disabled = !selected;
+  testBtn.disabled = !selected;
+}
+$('#extTestBtn').onclick = testStreamExtended;
 $('#watchBtn').onclick = playHere;
 $('#castBtn').onclick = castHere;
 $('#retry').onclick = () => retranscode().catch((e) => say(e.message, true));
@@ -987,6 +1017,7 @@ async function pollBox() {
     $('#castBtn').disabled = !castUsable() || !selected;
     $('#castBtn').title = configured ? '' : t('row.boxSetup');
     if (b.volume != null && document.activeElement !== $('#vol')) $('#vol').value = Math.round(b.volume * 100);
+    checkCastBuffering(b);
   } catch (_) {
     boxOnline = false;
     settleBoxChan(null);
@@ -998,6 +1029,27 @@ async function pollBox() {
   boxTimer = setTimeout(pollBox, 4000);
 }
 let boxTimer = 0;
+let castStallChan = null;
+let castStallCount = 0;
+const castPrompted = new Set();
+
+async function checkCastBuffering(b) {
+  const cid = b.online ? b.channel_id : null;
+  if (!cid || b.smooth) { castStallChan = null; castStallCount = 0; return; }
+  if (cid !== castStallChan) { castStallChan = cid; castStallCount = 0; }
+  const stalled = b.state === 'BUFFERING' || (b.state === 'PLAYING' && b.media && b.media.playback_rate === 0);
+  if (!stalled) { castStallCount = 0; return; }
+  castStallCount += 1;
+  if (castStallCount < 3 || castPrompted.has(cid)) return;
+  castPrompted.add(cid);
+  const name = (byId.get(cid) && byId.get(cid).name) || b.title || cid;
+  if (!(await askConfirm({ title: t('dlg.castTitle'), message: t('dlg.castMsg', { name }), ok: t('dlg.castOk') }))) return;
+  try {
+    await api('/api/cast/optimize', { id: cid });
+    say(t('say.castOptimized'));
+    castStallCount = 0;
+  } catch (e) { say(e.message, true); }
+}
 function pollBoxNow() { clearTimeout(boxTimer); pollBox(); }
 $('#stopBtn').onclick = () => api('/api/cast/stop', {}).then(() => { say(t('box.stopped')); boxChan = null; boxPending = null; boxMisses = 0; refreshPlaying(); }).catch((e) => say(e.message, true));
 $('#vol').addEventListener('change', (e) => api('/api/cast/volume', { level: e.target.value / 100 }).catch((err) => say(err.message, true)));

@@ -75,3 +75,46 @@ def test_proxy_allows_the_channel_s_own_local_source_only():
 def test_proxy_route_returns_403_for_local_targets(env):
     r = env.client.get("/p", params={"u": "http://127.0.0.1:9/x"})
     assert r.status_code == 403
+
+
+def test_cast_optimize_enables_smooth_hls_and_recasts(env):
+    from app.transcode import hls_args
+    assert "-flags" in hls_args("x") and "+cgop" in hls_args("x")
+    assert "4" in hls_args("x", hls_time=4)
+
+    r = env.client.post("/api/cast/optimize", json={"id": ZDF})
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert env.tx.hls_time == 4
+    assert env.store.get_setting("cast_smooth") is True
+    assert env.client.get("/api/cast/status").json()["smooth"] is True
+    assert len(env.caster.calls) == 1
+
+
+def test_cast_profiles_and_xiaomi_auto_detection(env):
+    from app.cast import is_xiaomi_box
+    from app.transcode import hls_args, rewrite_tx_playlist
+
+    assert is_xiaomi_box("Xiaomi TV-Box")
+    assert is_xiaomi_box("Wohnzimmer", manufacturer="Xiaomi", model="MiBOX4")
+    assert not is_xiaomi_box("Chromecast Ultra", manufacturer="Google", model="Chromecast Ultra")
+
+    # Standard-Fallback bei unbekannter Box im Auto-Modus
+    env.caster.name = "Chromecast"
+    st = env.client.get("/api/cast/status").json()
+    assert st["profile"] == "auto" and st["effective_profile"] == "standard"
+
+    # Wird eine Xiaomi-Box erkannt, schaltet Auto automatisch auf fMP4
+    env.caster.manufacturer = "Xiaomi"
+    assert env.client.get("/api/cast/status").json()["effective_profile"] == "fmp4"
+
+    # Manuelles Profil überschreibt Auto-Erkennung
+    r = env.client.post("/api/cast/profile", json={"mode": "standard"})
+    assert r.status_code == 200 and r.json()["effective_profile"] == "standard"
+    assert env.client.post("/api/cast/profile", json={"mode": "fmp4"}).json()["effective_profile"] == "fmp4"
+
+    # fMP4 HLS args & playlist rewriting inkl. #EXT-X-MAP
+    args = hls_args("x", fmt="fmp4")
+    assert "-hls_segment_type" in args and "fmp4" in args and "init.mp4" in args
+    m3u8 = '#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:2.0,\nseg00000.m4s\n'
+    rewritten = rewrite_tx_playlist(m3u8, "abc-fmp4")
+    assert 'URI="/tx/abc-fmp4/init.mp4"' in rewritten and "/tx/abc-fmp4/seg00000.m4s" in rewritten

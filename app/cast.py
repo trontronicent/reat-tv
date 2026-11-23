@@ -111,10 +111,18 @@ def _default_list(timeout: float) -> list[dict]:
         browser.stop_discovery()
 
 
+def is_xiaomi_box(name: str = "", manufacturer: str = "", model: str = "") -> bool:
+    """Detect Xiaomi / Mi Box Cast receivers where Default Media Receiver needs fMP4 HLS."""
+    text = f"{name or ''} {manufacturer or ''} {model or ''}".lower()
+    return "xiaomi" in text or "mi box" in text
+
+
 class CastController:
     def __init__(self, host: str, name: str, factory=None, prober=None, discover=None, lister=None):
         self.host = host
         self._name = name
+        self.manufacturer = ""
+        self.model = ""
         self._list = lister or _default_list
         self._factory = factory or _default_factory
         self._probe = prober or _probe_port
@@ -138,12 +146,20 @@ class CastController:
             self._drop()
             self._cc_host = None
             self._last_discover = -1e9
+            self.manufacturer = ""
+            self.model = ""
             self.host, self._name = host, name
 
     def list_devices(self, timeout: float = 5.0) -> list[dict]:
         """Cast devices on the network (mDNS), for the picker in settings."""
         try:
-            return sorted(self._list(timeout), key=lambda d: d["name"].lower())
+            devs = sorted(self._list(timeout), key=lambda d: d["name"].lower())
+            for d in devs:
+                if (self.host and d.get("host") == self.host) or (self._name and d.get("name") == self._name):
+                    self.manufacturer = d.get("manufacturer") or ""
+                    self.model = d.get("model") or ""
+                    break
+            return devs
         except Exception as e:
             raise CastError(f"Suche nach TV-Boxen fehlgeschlagen: {e}") from e
 
@@ -277,6 +293,9 @@ class CastController:
                 "volume": getattr(cs, "volume_level", None),
                 "channel_id": channel_id,
             }
+            if ci is not None:
+                self.model = getattr(ci, "model_name", None) or self.model
+                self.manufacturer = getattr(ci, "manufacturer", None) or self.manufacturer
             extra = {
                 k: v for k, v in {
                     "volume_muted": getattr(cs, "volume_muted", None),

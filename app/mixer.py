@@ -163,9 +163,11 @@ class Mixer:
             gone = not self.vq and self.clock() - self.last_seen > GIVE_UP
         if len(chunk) < need:
             chunk += bytes(need - len(chunk))                   # missing audio: silence
+        # Send audio before video: a raw video frame (several MB) exceeds the pipe buffer and blocks until ffmpeg
+        # drains it; with libx264 (-tune zerolatency), ffmpeg waits for TCP audio after frame 0 before reading frame 1.
+        self.out_audio.sendall(chunk) if hasattr(self.out_audio, "sendall") else self.out_audio.write(chunk)
         self.out_video.write(frame)
         self.out_video.flush()
-        self.out_audio.sendall(chunk) if hasattr(self.out_audio, "sendall") else self.out_audio.write(chunk)
         self.n += 1
         return not gone
 

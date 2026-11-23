@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException
 
 from app import streamtest
 from app.core import Core
-from app.schemas import IdBody, IdsBody
+from app.schemas import ExtendedTestBody, IdBody, IdsBody
 
 
 def build(c: Core) -> APIRouter:
@@ -19,6 +19,16 @@ def build(c: Core) -> APIRouter:
         async with c.test_lock:
             r = await streamtest.check_stream(c.client, ch, probe=c.probe)
         store.set_checks([(ch.id, r["ok"], r["error"], r["info"])])  # remember the offline flag and properties
+        return r
+
+    @router.post("/api/test/extended")
+    async def stream_test_extended(body: ExtendedTestBody):
+        """Extended stability test (default 60 s): classifies the channel as stable / unstable / unusable / offline."""
+        ch = c.channel_or_404(body.id)
+        dur = max(1.0, min(180.0, float(body.duration)))
+        async with c.test_lock:
+            r = await streamtest.check_stability(c.client, ch, duration=dur, probe=c.probe)
+        store.set_checks([(ch.id, r["ok"], r["error"], r["info"])])
         return r
 
     @router.post("/api/online")

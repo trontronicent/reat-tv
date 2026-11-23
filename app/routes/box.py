@@ -5,13 +5,13 @@ import asyncio
 import contextlib
 import logging
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
 from app import logsetup, netutil
 from app.cast import CastError
 from app.core import Core
 from app.proxy import CAST_HLS, probe_content_type
-from app.schemas import BoxBody, IdBody, VolumeBody
+from app.schemas import BoxBody, IdBody, ModeBody, VolumeBody
 
 log = logging.getLogger("reat-tv")
 
@@ -41,10 +41,23 @@ def build(c: Core) -> APIRouter:
             if ip is None:
                 raise HTTPException(500, "Keine lokale Adresse im Netz der TV-Box gefunden")
             url = f"http://{ip}:{c.settings.port}/stream/{ch.id}.m3u8?t=box"
-            ctype = CAST_HLS if p.encodes else await probe_content_type(c.client, ch.url, ch)
+            prof = c.effective_cast_profile()
+            ctype = CAST_HLS if (p.encodes or prof == "fmp4") else await probe_content_type(c.client, ch.url, ch)
             await asyncio.to_thread(caster.play, url, c.store.display_name(ch.id, ch.name), ctype)
             activity.box = ch.id
+            log.info("TV box: casting %s (hls_time=%s, profile=%s)", ch.name, getattr(c.transcoder, "hls_time", 2), prof)
         return {"ok": True, "url": url}
+
+    @router.post("/api/cast/optimize")
+    async def cast_optimize(body: IdBody):
+        """Switch to Cast-optimized HLS segments (4s closed-GOP) and restart the active Cast stream."""
+        ch = c.channel_or_404(body.id)
+        c.store.set_setting("cast_smooth", True)
+        c.transcoder.hls_time = 4
+        c.relays.close_channel(ch.id)
+        c.transcoder.stop_channel(ch.id)
+        log.info("TV box: adaptive smooth HLS enabled (hls_time=4) for %s", ch.name)
+        return await cast_play(body)
 
     @router.get("/api/cast/devices")
     async def cast_devices():
@@ -64,7 +77,15 @@ def build(c: Core) -> APIRouter:
 
     @router.get("/api/cast/status")
     def cast_status():
-        return caster.status()
+        return {**caster.status(), "smooth": bool(c.store.get_setting("cast_smooth")),
+                "profile": c.cast_profile_mode(), "effective_profile": c.effective_cast_profile()}
+
+    @router.post("/api/cast/profile", dependencies=[Depends(c.require_this_pc)])
+    def cast_profile(body: ModeBody):
+        if body.mode not in ("auto", "standard", "fmp4"):
+            raise HTTPException(400, "Ungültiger Modus")
+        c.store.set_setting("cast_profile", body.mode)
+        return {"ok": True, "profile": c.cast_profile_mode(), "effective_profile": c.effective_cast_profile()}
 
     @router.post("/api/cast/stop")
     def cast_stop():

@@ -109,9 +109,9 @@ class Segment:
     seq: int                 # media sequence number: used as IV when the playlist doesn't state one
 
 
-def _last_segment(text: str, base: str) -> Segment:
-    """Most recent segment (most likely still available) along with duration and encryption."""
-    seq0, n, key, dur, seg = 0, 0, None, None, None
+def _segments(text: str, base: str) -> list[Segment]:
+    """All segments of a media playlist with duration and encryption."""
+    seq0, n, key, dur, out = 0, 0, None, None, []
     for ln in (x.strip() for x in text.splitlines()):
         if ln.startswith("#EXT-X-MEDIA-SEQUENCE:") and ln.split(":", 1)[1].isdigit():
             seq0 = int(ln.split(":", 1)[1])
@@ -127,11 +127,16 @@ def _last_segment(text: str, base: str) -> Segment:
             m = EXTINF_RE.match(ln)
             dur = (float(m.group(1)) or None) if m else None
         elif ln and not ln.startswith("#"):
-            seg = Segment(urljoin(base, ln), dur, key, seq0 + n)
+            out.append(Segment(urljoin(base, ln), dur, key, seq0 + n))
             n, dur = n + 1, None
-    if seg is None:
+    if not out:
         raise ProbeError("Playlist enthält keine Abschnitte")
-    return seg
+    return out
+
+
+def _last_segment(text: str, base: str) -> Segment:
+    """Most recent segment (most likely still available) along with duration and encryption."""
+    return _segments(text, base)[-1]
 
 
 def _local(tag: str) -> str:
@@ -274,6 +279,187 @@ async def check_stream(client: httpx.AsyncClient, ch: Channel, timeout: float = 
         msg = f"Test fehlgeschlagen ({e.__class__.__name__})"
     return {"ok": False, "kind": "", "media": "", "detail": "", "bytes": 0,
             "ms": round((time.monotonic() - started) * 1000), "error": msg, "info": {}}
+
+
+STABILITY_DURATION = 60.0
+
+
+def classify_stability(elapsed: float, total_bytes: int, segments: int, stalls: int,
+                       stall_seconds: float, errors: int) -> str:
+    """Classify a channel after an extended stability run into stable / unstable / unusable / offline."""
+    if total_bytes <= 0 or segments <= 0:
+        return "offline"
+    if elapsed > 0 and (stall_seconds >= elapsed * 0.4 or stalls >= 3 or errors >= 3):
+        return "unusable"
+    if stalls > 0 or errors > 0 or stall_seconds > 0:
+        return "unstable"
+    return "stable"
+
+
+async def _fetch_all(client: httpx.AsyncClient, url: str, ch: Channel, timeout: float = 8.0,
+                     limit: int = 8 * 1024 * 1024) -> tuple[bytes, str]:
+    headers = upstream_headers(ch)
+    try:
+        async with client.stream("GET", url, headers=headers,
+                                 timeout=httpx.Timeout(min(timeout, 6.0), read=timeout)) as r:
+            if r.status_code >= 400:
+                raise ProbeError(f"Quelle antwortet mit Status {r.status_code}")
+            buf = bytearray()
+            async for chunk in r.aiter_bytes():
+                buf += chunk
+                if len(buf) >= limit:
+                    break
+            return bytes(buf), str(r.url)
+    except (httpx.HTTPError, httpx.InvalidURL) as e:
+        raise ProbeError(f"Quelle antwortet nicht ({e.__class__.__name__})") from e
+
+
+async def check_stability(client: httpx.AsyncClient, ch: Channel, duration: float = STABILITY_DURATION,
+                          probe: Callable[..., dict] | None = None, *, poll_interval: float = 2.0,
+                          stall_after: float = 12.0, sleep=asyncio.sleep,
+                          clock=time.monotonic) -> dict:
+    """Extended stability test: observes a channel for `duration` seconds and classifies its stability."""
+    base = await check_stream(client, ch, probe=probe)
+    if not base["ok"]:
+        return {**base, "stability": "offline", "stalls": 0, "stall_seconds": 0.0, "errors": 1, "segments": 0}
+
+    started = clock()
+    deadline = started + max(1.0, duration)
+    total_bytes, segments, errors, stalls, stall_seconds = 0, 0, 0, 0, 0.0
+    kind = base["kind"]
+
+    if kind == "HLS":
+        media_url = ch.url
+        try:
+            raw, final_url = await _fetch_all(client, ch.url, ch, limit=MANIFEST_MAX)
+            text = raw.decode("utf-8", "replace")
+            if "#EXT-X-STREAM-INF" in text:
+                media_url, _ = pick_variant(text, final_url)
+        except ProbeError:
+            errors += 1
+
+        seen: deque[str] = deque(maxlen=256)
+        last_progress = clock()
+        in_stall = False
+        stall_start = last_progress
+
+        while clock() < deadline:
+            now = clock()
+            try:
+                raw, base_url = await _fetch_all(client, media_url, ch, limit=MANIFEST_MAX)
+                segs = _segments(raw.decode("utf-8", "replace"), base_url)
+                todo = [segs[-1]] if not seen else [s for s in segs if s.url not in seen]
+                if todo:
+                    for s in todo:
+                        if clock() >= deadline:
+                            break
+                        seen.append(s.url)
+                        seg_data, _ = await _fetch_all(client, s.url, ch, timeout=min(stall_after, 10.0))
+                        if not seg_data:
+                            raise ProbeError("Quelle liefert keine Videodaten")
+                        total_bytes += len(seg_data)
+                        segments += 1
+                        if in_stall:
+                            stall_seconds += clock() - stall_start
+                            in_stall = False
+                        last_progress = clock()
+                else:
+                    since = clock() - last_progress
+                    if since >= stall_after and not in_stall:
+                        in_stall = True
+                        stall_start = last_progress + stall_after
+                        stalls += 1
+            except ProbeError:
+                errors += 1
+                if not in_stall:
+                    in_stall = True
+                    stall_start = now
+                    stalls += 1
+            left = deadline - clock()
+            if left <= 0:
+                break
+            await sleep(min(poll_interval, left))
+        if in_stall:
+            stall_seconds += max(0.0, clock() - stall_start)
+
+    elif kind == "DASH":
+        last_progress = clock()
+        in_stall = False
+        stall_start = last_progress
+        while clock() < deadline:
+            now = clock()
+            try:
+                raw, _ = await _fetch_all(client, ch.url, ch, limit=MANIFEST_MAX)
+                if b"<MPD" not in raw[:4096]:
+                    raise ProbeError("DASH-Manifest nicht lesbar")
+                total_bytes += len(raw)
+                segments += 1
+                if in_stall:
+                    stall_seconds += clock() - stall_start
+                    in_stall = False
+                last_progress = clock()
+            except ProbeError:
+                errors += 1
+                if not in_stall:
+                    in_stall = True
+                    stall_start = now
+                    stalls += 1
+            left = deadline - clock()
+            if left <= 0:
+                break
+            await sleep(min(poll_interval, left))
+        if in_stall:
+            stall_seconds += max(0.0, clock() - stall_start)
+
+    else:
+        read_timeout = min(stall_after, 6.0)
+        while clock() < deadline:
+            try:
+                async with client.stream("GET", ch.url, headers=upstream_headers(ch),
+                                         timeout=httpx.Timeout(6.0, read=read_timeout)) as r:
+                    if r.status_code >= 400:
+                        raise ProbeError(f"Quelle antwortet mit Status {r.status_code}")
+                    async for chunk in r.aiter_bytes():
+                        if chunk:
+                            total_bytes += len(chunk)
+                            segments += 1
+                        if clock() >= deadline:
+                            break
+                    else:
+                        if clock() < deadline:
+                            errors += 1
+                            stalls += 1
+                            t0 = clock()
+                            await sleep(min(1.0, max(0.0, deadline - t0)))
+                            stall_seconds += clock() - t0
+            except (httpx.HTTPError, httpx.InvalidURL, ProbeError):
+                errors += 1
+                stalls += 1
+                t0 = clock()
+                await sleep(min(poll_interval, max(0.0, deadline - t0)))
+                stall_seconds += clock() - t0
+
+    elapsed = max(0.1, clock() - started)
+    stability = classify_stability(elapsed, total_bytes, segments, stalls, stall_seconds, errors)
+    info = dict(base.get("info") or {})
+    if stability != "offline":
+        info["stab"] = {"cat": stability, "s": round(elapsed), "stalls": stalls,
+                        "stall_s": round(stall_seconds, 1), "err": errors, "kb": round(total_bytes / 1024)}
+    return {
+        "ok": stability != "offline",
+        "stability": stability,
+        "kind": base["kind"],
+        "media": base["media"],
+        "detail": base["detail"],
+        "bytes": total_bytes,
+        "ms": round(elapsed * 1000),
+        "stalls": stalls,
+        "stall_seconds": round(stall_seconds, 1),
+        "errors": errors,
+        "segments": segments,
+        "error": base["error"] if stability == "offline" else None,
+        "info": info if stability != "offline" else {},
+    }
 
 
 class BatchTest:

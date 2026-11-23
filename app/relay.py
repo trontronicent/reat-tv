@@ -62,10 +62,11 @@ def parse_media(text: str, base: str) -> list[Seg] | None:
 
 
 class Relay:
-    def __init__(self, source, slate: bytes, clock=time.monotonic):
+    def __init__(self, source, slate: bytes, clock=time.monotonic, on_stall=None):
         self.source = source            # segments() -> list[Seg] | None, fetch(seg) -> bytes | None
         self.slate = slate
         self.clock = clock
+        self.on_stall = on_stall
         self.entries: list[Entry] = []
         self.history: dict[int, Entry] = {}
         self.next_seq = 0
@@ -132,6 +133,8 @@ class Relay:
         self.next_seq += 1
         self.appended += dur
         self.entries.append(e)
+        if prev is not None and prev.kind == "seg" and kind == "slate" and self.on_stall is not None:
+            self.on_stall()
         self.history[e.seq] = e
         while len(self.entries) > WINDOW:
             gone = self.entries.pop(0)

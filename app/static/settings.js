@@ -135,8 +135,20 @@ function renderBoxCard() {
 let lastHost = '', lastBoxName = '';
 async function loadBoxCard() {
   try { const h = await api('/api/help'); lastHost = h.cast.host || ''; lastBoxName = h.cast.name || ''; } catch (_) { /* Hilfe zeigt den Fehler */ }
+  try {
+    const st = await api('/api/cast/status');
+    $('#boxProfile').value = st.profile || 'auto';
+    $('#boxProfileHint').textContent = t('bx.profActive', { prof: st.effective_profile === 'fmp4' ? 'fMP4' : 'Standard (MPEG-TS)' });
+  } catch (_) { /* optional */ }
   renderBoxCard();
 }
+$('#boxProfile').addEventListener('change', async (e) => {
+  try {
+    const r = await api('/api/cast/profile', { mode: e.target.value });
+    $('#boxProfileHint').textContent = t('bx.profActive', { prof: r.effective_profile === 'fmp4' ? 'fMP4' : 'Standard (MPEG-TS)' });
+    say(t('bx.saved'));
+  } catch (err) { say(err.message, true); }
+});
 $('#boxScan').onclick = async () => {
   const btn = $('#boxScan');
   btn.disabled = true;
