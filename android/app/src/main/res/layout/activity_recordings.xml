@@ -23,18 +23,36 @@
             android:src="@drawable/brand_mark" />
 
         <TextView
+            android:id="@+id/header_title"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginStart="10dp"
             android:layout_weight="1"
+            android:ellipsize="end"
             android:fontFamily="sans-serif-condensed"
             android:letterSpacing="0.12"
+            android:maxLines="1"
             android:text="@string/rec_title"
             android:textAllCaps="true"
             android:textColor="@color/text"
             android:textSize="20sp"
             android:textStyle="bold" />
     </LinearLayout>
+
+    <HorizontalScrollView
+        android:id="@+id/season_scroll"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="10dp"
+        android:scrollbars="none"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/season_tabs"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal" />
+    </HorizontalScrollView>
 
     <FrameLayout
         android:layout_width="match_parent"

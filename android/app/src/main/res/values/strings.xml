@@ -36,6 +36,11 @@
     <string name="hint_player">▲▼ switch channel · OK info · Back list</string>
     <string name="tab_guide">Guide</string>
     <string name="tab_rec">Recordings</string>
+    <string name="dlg_series">Record series</string>
+    <string name="series_scheduled">Recording “%1$s” as a series (%2$d episodes scheduled).</string>
+    <string name="series_count">%1$d recorded · %2$d scheduled</string>
+    <string name="season_n">Season %1$d</string>
+    <string name="season_none">No season</string>
     <string name="tab_screen">PC screen</string>
     <string name="screen_off">The PC screen is not shared.\nStart the screen helper on the PC.</string>
     <string name="screen_scale">Picture size %1$d %%  (Up / Down)</string>

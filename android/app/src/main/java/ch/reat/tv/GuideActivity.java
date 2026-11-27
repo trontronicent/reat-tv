@@ -152,11 +152,14 @@ public class GuideActivity extends Activity implements GuideView.Listener {
         boolean running = p.start <= now && now < p.stop;
         AlertDialog.Builder b = new AlertDialog.Builder(this)
                 .setTitle(p.title)
-                .setMessage(message(ch, p))
-                .setNegativeButton(R.string.dlg_close, null);
+                .setMessage(message(ch, p));
+        if (p.stop <= now) b.setNegativeButton(R.string.dlg_close, null);
         // watching a later programme still makes sense (the channel); recording one that ended does not
         b.setPositiveButton(R.string.dlg_watch, (d, w) -> watch(row));
-        if (p.stop > now) b.setNeutralButton(R.string.dlg_record, (d, w) -> record(ch, p));
+        if (p.stop > now) {
+            b.setNeutralButton(R.string.dlg_record, (d, w) -> record(ch, p));
+            b.setNegativeButton(R.string.dlg_series, (d, w) -> recordSeries(ch, p));    // Back closes the dialog
+        }
         AlertDialog dlg = b.show();
         if (running) dlg.getButton(AlertDialog.BUTTON_POSITIVE).requestFocus();
         String base = Repo.base;
@@ -175,6 +178,8 @@ public class GuideActivity extends Activity implements GuideView.Listener {
     private String message(Api.Channel ch, Api.Programme p) {
         StringBuilder s = new StringBuilder();
         s.append(ch.name).append("  ·  ").append(Fmt.day(p.start)).append("  ").append(Fmt.range(p));
+        String ep = p.epLabel();
+        if (!ep.isEmpty() || !p.subTitle.isEmpty()) s.append("\n").append(ep).append(ep.isEmpty() || p.subTitle.isEmpty() ? "" : "  ").append(p.subTitle);
         if (!p.category.isEmpty()) s.append("\n").append(p.category);
         if (!p.desc.isEmpty()) s.append("\n\n").append(p.desc);
         return s.toString();
@@ -185,6 +190,23 @@ public class GuideActivity extends Activity implements GuideView.Listener {
         Intent i = new Intent(this, PlayerActivity.class);
         i.putExtra(PlayerActivity.EXTRA_INDEX, row);
         startActivity(i);
+    }
+
+    private void recordSeries(Api.Channel ch, Api.Programme p) {
+        String base = Repo.base;
+        io.execute(() -> {
+            try {
+                int n = Api.scheduleSeries(base, ch.id, p.title);
+                Log.i(TAG, "series rule: " + ch.id + " " + p.title + " (" + n + " scheduled)");
+                main.post(() -> {
+                    Toast.makeText(this, getString(R.string.series_scheduled, p.title, n), Toast.LENGTH_LONG).show();
+                    loadRecorded();
+                });
+            } catch (Exception e) {
+                Log.w(TAG, "series failed: " + e);
+                main.post(() -> Toast.makeText(this, getString(R.string.rec_failed, String.valueOf(e.getMessage())), Toast.LENGTH_LONG).show());
+            }
+        });
     }
 
     private void record(Api.Channel ch, Api.Programme p) {

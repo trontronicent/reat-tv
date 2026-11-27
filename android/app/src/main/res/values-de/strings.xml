@@ -35,6 +35,11 @@
     <string name="hint_player">▲▼ Sender wechseln · OK Info · Zurück Liste</string>
     <string name="tab_guide">Programm</string>
     <string name="tab_rec">Aufnahmen</string>
+    <string name="dlg_series">Serie aufnehmen</string>
+    <string name="series_scheduled">„%1$s“ wird als Serie aufgenommen (%2$d Folgen geplant).</string>
+    <string name="series_count">%1$d aufgenommen · %2$d geplant</string>
+    <string name="season_n">Staffel %1$d</string>
+    <string name="season_none">Ohne Staffel</string>
     <string name="tab_screen">PC-Bildschirm</string>
     <string name="screen_off">Der PC-Bildschirm ist nicht freigegeben.\nStarte am PC den Bildschirm-Helfer.</string>
     <string name="screen_scale">Bildgröße %1$d %%  (Hoch / Runter)</string>

@@ -135,6 +135,36 @@ public final class Api {
         return out;
     }
 
+    /** POST /api/dvr/series: record every episode of this series on this channel. -> episodes scheduled now. */
+    public static int scheduleSeries(String base, String cid, String title) throws IOException, JSONException {
+        JSONObject body = new JSONObject();
+        body.put("channel_id", cid);
+        body.put("title", title);
+        return new JSONObject(post(base + "/api/dvr/series", body)).optInt("scheduled", 0);
+    }
+
+    private static String post(String url, JSONObject body) throws IOException {
+        HttpURLConnection con = (HttpURLConnection) new URL(url).openConnection();
+        con.setConnectTimeout(5000);
+        con.setReadTimeout(30000);
+        con.setRequestMethod("POST");
+        con.setDoOutput(true);
+        con.setRequestProperty("User-Agent", USER_AGENT);
+        con.setRequestProperty("Content-Type", "application/json");
+        try {
+            try (java.io.OutputStream out = con.getOutputStream()) {
+                out.write(body.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            int code = con.getResponseCode();
+            java.io.InputStream in = code < 400 ? con.getInputStream() : con.getErrorStream();
+            String text = in == null ? "" : new String(readAll(in), java.nio.charset.StandardCharsets.UTF_8);
+            if (code >= 400) throw new IOException("HTTP " + code + " " + text);
+            return text;
+        } finally {
+            con.disconnect();
+        }
+    }
+
     /** POST /api/dvr/recordings: schedule a programme (the server adds its padding). */
     public static void scheduleRecording(String base, String cid, Programme p) throws IOException, JSONException {
         JSONObject body = new JSONObject();
@@ -188,11 +218,22 @@ public final class Api {
     }
 
     public static final class Programme {
-        public String title = "", desc = "", category = "";
+        public String title = "", desc = "", category = "", subTitle = "";
+        public int season = -1, episode = -1;
         public long start, stop;   // unix seconds; stop 0 = unknown
+
+        /** "S07E05" (or "E12", "S03"), "" when the guide gives no number. */
+        public String epLabel() {
+            String s = (season >= 0 ? String.format(java.util.Locale.ROOT, "S%02d", season) : "")
+                    + (episode >= 0 ? String.format(java.util.Locale.ROOT, "E%02d", episode) : "");
+            return s;
+        }
 
         static Programme from(JSONObject o) {
             Programme p = new Programme();
+            p.subTitle = o.isNull("sub_title") ? "" : o.optString("sub_title", "");
+            p.season = o.isNull("season") ? -1 : o.optInt("season", -1);
+            p.episode = o.isNull("episode") ? -1 : o.optInt("episode", -1);
             p.title = o.optString("title", "");
             p.desc = o.optString("desc", "").replace("\\n", "\n");
             p.category = o.optString("category", "");
@@ -235,6 +276,9 @@ public final class Api {
     public static final class Recording {
         public String id, channelId, channelName, title, status, error;
         public long start, stop;
+        // series recordings (app/series.py on the server); seriesId empty for single recordings
+        public String seriesId = "", seriesTitle = "", subTitle = "", epLabel = "", desc = "", icon = "";
+        public int season = -1, episode = -1;      // -1 = unknown
 
         public boolean playable() {
             return "completed".equals(status);
@@ -250,6 +294,14 @@ public final class Api {
             r.error = o.isNull("error") ? "" : o.optString("error", "");
             r.start = o.optLong("start", 0);
             r.stop = o.optLong("stop", 0);
+            r.seriesId = o.isNull("series_id") ? "" : o.optString("series_id", "");
+            r.seriesTitle = o.optString("series_title", r.title);
+            r.subTitle = o.isNull("sub_title") ? "" : o.optString("sub_title", "");
+            r.epLabel = o.isNull("ep_label") ? "" : o.optString("ep_label", "");
+            r.desc = o.isNull("desc") ? "" : o.optString("desc", "");
+            r.icon = o.isNull("icon") ? "" : o.optString("icon", "");
+            r.season = o.isNull("season") ? -1 : o.optInt("season", -1);
+            r.episode = o.isNull("episode") ? -1 : o.optInt("episode", -1);
             return r;
         }
     }
