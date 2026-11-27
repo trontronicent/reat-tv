@@ -50,6 +50,8 @@ def classify(p: dict, learned=None, external=None) -> tuple[ep.Number | None, ep
     guide = ep.Number(p.get("season"), p.get("episode"), p.get("part"), "epg") if p.get("episode") is not None or p.get("season") is not None else None
     text = ep.from_text(p.get("sub_title", ""), p.get("title", ""), p.get("desc", ""))
     num = ep.best(guide, text)
+    if num is not None and num.part is None and (part := ep.split_part(p.get("sub_title", ""))[1]):
+        num = ep.Number(num.season, num.episode, part, num.source)      # "Wer erschoss Mr. Burns? (2)"
     if (num is None or not num.complete) and learned is not None and p.get("sub_title"):
         num = ep.best(num, learned(p["title"], p["sub_title"]))
     reliable = num if num is not None and num.complete else None
@@ -92,7 +94,8 @@ def plan(rule: dict, programmes: list[dict], recordings: list[dict], now: int, *
         if recording_counts(rec):
             for k in rec.get("ep_keys") or []:
                 if ep.strong({k}) and k not in have:
-                    have[k] = {"label": rec.get("ep_label", ""), "rec": rec["id"], "at": now}
+                    have[k] = {"label": rec.get("ep_label", ""), "rec": rec["id"], "at": now,
+                               "sub": _sub(rec.get("ep_keys") or [])}
     if have != (rule.get("have") or {}):
         rule_changes["have"] = have
     if rule.get("paused"):
@@ -116,7 +119,7 @@ def plan(rule: dict, programmes: list[dict], recordings: list[dict], now: int, *
 
     # 3. match existing recordings to airings (each recording to one airing)
     updates: list[tuple[str, dict]] = []
-    pending_keys: set[str] = set()
+    owners: list[set[str]] = []     # identities of each episode we have or have scheduled
     taken: set[str] = set()
     live = [r for r in recordings if r.get("status") in ACTIVE]
     for c in sorted(cands, key=lambda c: c["p"]["start"]):
@@ -126,7 +129,7 @@ def plan(rule: dict, programmes: list[dict], recordings: list[dict], now: int, *
             if r["id"] in taken or r["channel_id"] != rule["channel_id"]:
                 continue
             d = abs(r["start"] - p["start"])
-            if d <= SAME_AIRING_S or (d <= SHIFT_S and ep.strong(c["keys"] & set(r.get("ep_keys") or []))):
+            if d <= SAME_AIRING_S or (d <= SHIFT_S and same_episode(c["keys"], set(r.get("ep_keys") or []))):
                 match = r
                 break
         if match is None:
@@ -141,27 +144,43 @@ def plan(rule: dict, programmes: list[dict], recordings: list[dict], now: int, *
             fields.update(stop=p["stop"], stop_ts=p["stop"] + match.get("pad_end_min", 0) * 60)   # runs longer
         if fields:
             updates.append((match["id"], fields))
-        pending_keys |= set(c["keys"]) | set(match.get("ep_keys") or [])
+        owners.append(set(c["keys"]) | set(match.get("ep_keys") or []))
 
     # 4. schedule what's missing
     skipped = set(rule.get("skipped") or [])
     new: list[dict] = []
-    have_keys = set(have)
+    by_rec: dict[str, set[str]] = defaultdict(set)
+    for k, v in have.items():
+        by_rec[v.get("rec") or k].update({k, *([v["sub"]] if v.get("sub") else [])})
+    owners += list(by_rec.values())
     for c in sorted(cands, key=lambda c: c["p"]["start"]):
         if "rec" in c:
             continue
         p = c["p"]
         if _airing(rule["channel_id"], p["start"]) in skipped:
             continue
-        strong_keys = {k for k in c["keys"] if ep.strong({k})}
-        if strong_keys & (have_keys | pending_keys):
+        if any(same_episode(c["keys"], o) for o in owners):
             continue        # recorded already, or an earlier airing of the same episode is scheduled
         rec = new_recording(rule["channel_id"], p["title"], p["start"], p["stop"], channel_name=rule.get("channel_name", ""),
                             source="series", pad_start_min=pad[0], pad_end_min=pad[1], now=now)
         rec.update(series_id=rule["id"], **_meta(p, c))
         new.append(rec)
-        pending_keys |= set(c["keys"])
+        owners.append(set(c["keys"]))
     return new, updates, rule_changes
+
+
+def _sub(keys) -> str:
+    return next((k for k in keys if k.startswith("sub:")), "")
+
+
+def same_episode(a: set[str], b: set[str]) -> bool:
+    """Same episode: they share a strong identity and their episode titles don't contradict each other. Guides do
+    give two different episodes one number ("Zu Ehren von Murphy" and "Die Springfield Connection", both S06E23 on
+    ProSieben): the differing titles win over the shared number."""
+    if not ep.strong(a & b):
+        return False
+    sa, sb = _sub(a), _sub(b)
+    return not (sa and sb and sa != sb)
 
 
 def _meta(p: dict, c: dict) -> dict:

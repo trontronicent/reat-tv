@@ -13,13 +13,12 @@ from __future__ import annotations
 import difflib
 import json
 import logging
-import re
 import threading
 import time
 
 import httpx
 
-from app.episodes import Number, norm
+from app.episodes import Number, norm, split_part
 
 log = logging.getLogger("dvr")
 
@@ -28,7 +27,6 @@ USER_AGENT = "ReatTV/1.0 (episode lookup)"
 SHOW_TTL, NO_SHOW_TTL, ERROR_TTL = 30 * 86400, 7 * 86400, 3600
 EPISODES_TTL = 3 * 86400
 MIN_GAP_S = 0.6          # TVmaze allows 20 calls per 10 s
-PART_RE = re.compile(r"\s*\((\d{1,2})\)\s*$|\s*[-–:]?\s*Teil\s+(\d{1,2})\s*$", re.I)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS lookup_show(
@@ -38,14 +36,6 @@ CREATE TABLE IF NOT EXISTS lookup_episodes(
     provider TEXT NOT NULL, show_id TEXT NOT NULL, data TEXT NOT NULL, fetched INTEGER NOT NULL,
     PRIMARY KEY (provider, show_id));
 """
-
-
-def split_part(sub_title: str) -> tuple[str, int | None]:
-    """'Allein (2)' -> ('Allein', 2); 'Doppelt - Teil 1' -> ('Doppelt', 1)."""
-    m = PART_RE.search(sub_title or "")
-    if not m:
-        return sub_title, None
-    return sub_title[:m.start()], int(m.group(1) or m.group(2))
 
 
 def match_episode(episodes: list[dict], sub_title: str) -> Number | None:

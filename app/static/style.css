@@ -189,6 +189,16 @@ main.dvr-mode #dvr { display: flex; }
 .dvrrow { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
 .dvrname small { display: block; color: var(--mute); }
 .dvrbtns { display: flex; gap: 6px; flex-shrink: 0; }
+.series { border: 1px solid var(--line2); border-radius: 3px; padding: 8px 10px; margin: 8px 0; }
+.shead { display: flex; align-items: center; gap: 10px; }
+.shead .dvrname { flex: 1; min-width: 0; }
+.sicon { width: 64px; height: 36px; object-fit: cover; border-radius: 2px; flex-shrink: 0; }
+.stabs { margin: 6px 0 2px; }
+.eprow:last-child { border-bottom: 0; }
+.eprow details { margin-top: 2px; }
+.eprow summary { cursor: pointer; color: var(--mute); font-size: 12px; }
+.eplabel { font: 600 12px var(--mono); color: var(--cyan); margin-right: 4px; }
+.epline { margin: 4px 0 6px; }
 .sub-off { display: none !important; }
 body:not(.watching) .screen { display: none; }
 .savedf { display: flex; gap: 6px; align-items: center; min-width: 0; }

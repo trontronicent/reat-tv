@@ -21,6 +21,7 @@ TEXT_PATTERNS = [   # (regex, has season) - first hit wins; "Teil 1/2" is a part
     (re.compile(r"(?<![\d/.:])(\d{1,2})x(\d{2,3})(?![\d/])"), True),
     (re.compile(r"\b(?:Folge|Episode|[ée]pisode|Episodio)\s+(\d{1,5})\b(?!\s*/)", re.I), False),
 ]
+PART_RE = re.compile(r"\s*\((\d{1,2})\)\s*$|\s*[-–:]?\s*Teil\s+(\d{1,2})\s*$", re.I)
 GENERIC_SUBTITLES = {"", "folge", "episode", "teil", "neu", "new", "live", "wiederholung", "tba", "tbd", "n/a"}
 
 
@@ -101,6 +102,14 @@ def from_text(*texts: str) -> Number | None:
                     return Number(int(m.group(1)), int(m.group(2)), None, "text")
                 return Number(None, int(m.group(1)), None, "text")
     return None
+
+
+def split_part(sub_title: str) -> tuple[str, int | None]:
+    """'Allein (2)' -> ('Allein', 2); 'Doppelt - Teil 1' -> ('Doppelt', 1)."""
+    m = PART_RE.search(sub_title or "")
+    if not m:
+        return sub_title, None
+    return sub_title[:m.start()], int(m.group(1) or m.group(2))
 
 
 def subtitle_key(title: str, sub_title: str) -> str:

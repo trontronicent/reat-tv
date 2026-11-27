@@ -123,6 +123,27 @@ def test_double_episode_parts_are_two_recordings():
     assert len(run(rule(), same, [])[0]) == 2
 
 
+def test_contradicting_episode_titles_beat_a_shared_number():
+    # real ProSieben guide: three pairs of different episodes with one number each
+    progs = [prog(1, title="Die Simpsons", sub="Zu Ehren von Murphy", season=6, episode=23),
+             prog(2, title="Die Simpsons", sub="Die Springfield Connection", season=6, episode=23),
+             prog(3, title="Die Simpsons", sub="Wer erschoss Mr. Burns? (1)", season=7, episode=1),
+             prog(4, title="Die Simpsons", sub="Wer erschoss Mr. Burns? (2)", season=7, episode=1),
+             prog(9, title="Die Simpsons", sub="Zu Ehren von Murphy", season=6, episode=23, repeat=True)]
+    r = new_rule(CH, "Die Simpsons", now=NOW)
+    new, _, _ = plan(r, progs, [], NOW)
+    assert [(x["ep_label"], x["sub_title"]) for x in new] == [
+        ("S06E23", "Zu Ehren von Murphy"), ("S06E23", "Die Springfield Connection"),
+        ("S07E01 (Teil 1)", "Wer erschoss Mr. Burns? (1)"), ("S07E01 (Teil 2)", "Wer erschoss Mr. Burns? (2)")]
+    # a finished "Zu Ehren von Murphy" must not block "Die Springfield Connection" next week
+    done = dict(new[0], status="completed", id="done1")
+    _, _, rc = plan(r, [], [done], NOW)
+    r["have"] = rc["have"]
+    later = [prog(1, title="Die Simpsons", sub="Die Springfield Connection", season=6, episode=23),
+             prog(2, title="Die Simpsons", sub="Zu Ehren von Murphy", season=6, episode=23)]
+    assert [x["sub_title"] for x in plan(r, later, [], NOW)[0]] == ["Die Springfield Connection"]
+
+
 def test_keep_last():
     recs = [{"id": str(i), "status": "completed", "start": i} for i in range(5)] + [{"id": "s", "status": "scheduled", "start": 99}]
     assert keep_last({"keep": 2}, recs) == ["2", "1", "0"]

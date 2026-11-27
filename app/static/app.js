@@ -638,6 +638,8 @@ async function showProgramme(c, p) {
   $('#showDlgCast').textContent = t('row.cast');
   $('#showDlgCast').disabled = !castUsable();
   $('#showDlgRecord').textContent = t('sd.record');
+  $('#showDlgSeries').textContent = t('sd.series');
+  $('#showDlgSeries').disabled = false;
   $('#showDlg').dataset.id = c.id;   // read by the dialog's Watch/Cast/Record buttons
   $('#showDlg').dataset.title = p.title;
   $('#showDlg').dataset.start = p.start;
@@ -649,7 +651,9 @@ async function showProgramme(c, p) {
     if (seq !== showSeq || !$('#showDlg').open) return;   // dialog closed or reopened for another show meanwhile
     const full = r.programmes.find((x) => x.start === p.start && x.stop === p.stop);
     if (!full) return;
+    const ep = epLabel(full);
     $('#showDlgBody').innerHTML =
+      (ep || full.sub_title ? `<div class="epline">${ep ? `<span class="eplabel">${esc(ep)}</span> ` : ''}${esc(full.sub_title || '')}</div>` : '') +
       (full.category ? `<span class="epgcat">${esc(full.category)}</span>` : '') +
       (full.desc ? `<p class="epgdesc">${esc(full.desc.replace(/\\r\\n|\\n|\\r/g, '\n'))}</p>` : '');
   } catch (_) { /* Beschreibung ist optional: Dialog bleibt mit Titel/Zeit offen */ }
@@ -686,6 +690,16 @@ $('#showDlgCast').addEventListener('click', async () => {
   if (!c) return;
   $('#showDlg').close();
   try { await select(c); await castHere(); } catch (err) { say(err.message, true); }
+});
+$('#showDlgSeries').addEventListener('click', async () => {
+  const d = $('#showDlg').dataset;
+  $('#showDlgSeries').disabled = true;
+  try {
+    const rule = await api('/api/dvr/series', { channel_id: d.id, title: d.title });
+    $('#showDlg').close();
+    say(t('dvr.series.created', { title: rule.title, n: rule.scheduled }));
+    if (document.querySelector('#dvr') && $('#dvr').offsetParent) await loadRecordings();
+  } catch (err) { say(err.message, true); $('#showDlgSeries').disabled = false; }
 });
 $('#showDlgRecord').addEventListener('click', () => {
   const d = $('#showDlg').dataset;
@@ -1204,24 +1218,88 @@ const DVR_GROUPS = [
   { key: 'failed', statuses: ['failed'] },
 ];
 let recordings = [];
-async function loadRecordings() {
-  try { recordings = await api('/api/dvr/recordings'); } catch (_) { recordings = []; }
-  renderRecordings();
+let seriesRules = [];
+const seriesSeason = new Map();     // rule id -> chosen season tab
+/** 'S03E07', 'E4123', 'S03E07 (Teil 2)' from season/episode/part (the server's label if it has one). */
+function epLabel(r) {
+  if (r.ep_label) return r.ep_label;
+  if (r.episode == null && r.season == null) return '';
+  const p = (n) => String(n).padStart(2, '0');
+  return (r.season != null ? `S${p(r.season)}` : '') + (r.episode != null ? `E${p(r.episode)}` : '') + (r.part ? ` (${t('dvr.series.part', { n: r.part })})` : '');
 }
+async function loadRecordings() {
+  try {
+    [recordings, seriesRules] = await Promise.all([api('/api/dvr/recordings'), api('/api/dvr/series')]);
+  } catch (_) { recordings = []; seriesRules = []; }
+  renderRecordings();
+  renderSeries();
+}
+function recButtons(r) {
+  const cancelable = r.status !== 'completed' && r.status !== 'failed';
+  return (r.status === 'completed' ? `<button class="primary small dvrplay" data-do="play" type="button"><svg viewBox="0 0 16 16"><path d="M4 2l10 6-10 6z"/></svg>${esc(t('dvr.play'))}</button>` : '') +
+    `<button class="ghost small" data-do="del" type="button">${esc(cancelable ? t('dvr.cancel') : t('dvr.delete'))}</button>`;
+}
+function renderSeries() {
+  const card = $('#dvrSeriesCard');
+  card.hidden = !seriesRules.length;
+  $('#dvrSeries').innerHTML = seriesRules.map((rule) => {
+    const eps = recordings.filter((r) => r.series_id === rule.id).sort((a, b) => (a.season ?? 9999) - (b.season ?? 9999) || (a.episode ?? 1e9) - (b.episode ?? 1e9) || a.start - b.start);
+    const seasons = [...new Set(eps.map((r) => r.season ?? -1))];
+    let cur = seriesSeason.get(rule.id);
+    if (!seasons.includes(cur)) cur = seasons.length ? Math.max(...seasons) : null;
+    const icon = (eps.find((r) => r.icon) || {}).icon;
+    const chan = byId.get(rule.channel_id);
+    const stats = [t('dvr.series.have', { n: rule.completed }), rule.scheduled ? t('dvr.series.planned', { n: rule.scheduled }) : '',
+      rule.recording ? t('dvr.status.recording') : '', rule.paused ? t('dvr.series.paused') : ''].filter(Boolean).join(' · ');
+    const tabs = seasons.length > 1 || (seasons.length === 1 && seasons[0] !== -1)
+      ? `<div class="subtabs stabs">${seasons.map((s) => `<button type="button" class="subtab${s === cur ? ' on' : ''}" data-season="${s}">${esc(s === -1 ? t('dvr.series.noSeason') : t('dvr.series.season', { n: s }))}</button>`).join('')}</div>`
+      : '';
+    const rows = eps.filter((r) => (r.season ?? -1) === cur).map((r) =>
+      `<div class="dvrrow eprow" data-id="${esc(r.id)}"><div class="dvrname">${epLabel(r) ? `<span class="eplabel">${esc(epLabel(r))}</span> ` : ''}<b>${esc(r.sub_title || r.title)}</b>` +
+      `<small>${fmtDateTime(r.start)} · ${esc(t('dvr.status.' + r.status))}${r.ep_source === 'tvmaze' ? ' · TVmaze' : ''}${r.repeat ? ' · ' + esc(t('dvr.series.repeat')) : ''}</small>` +
+      (r.desc ? `<details><summary>${esc(t('dvr.series.desc'))}</summary><p class="epgdesc">${esc(r.desc)}</p></details>` : '') +
+      `</div><div class="dvrbtns">${recButtons(r)}</div></div>`).join('');
+    return `<div class="series" data-rule="${esc(rule.id)}"><div class="shead">${icon ? `<img class="sicon" loading="lazy" referrerpolicy="no-referrer" src="${esc(icon)}" alt="" onerror="this.remove()">` : ''}` +
+      `<div class="dvrname"><b>${esc(rule.title)}</b><small>${esc(chan ? chan.name : rule.channel_name)} · ${esc(stats)}</small></div><div class="dvrbtns">` +
+      `<button class="ghost small" data-sdo="pause" type="button">${esc(rule.paused ? t('dvr.series.resume') : t('dvr.series.pause'))}</button>` +
+      `<button class="ghost small" data-sdo="del" type="button">${esc(t('dvr.series.remove'))}</button></div></div>${tabs}` +
+      `<div class="seps">${rows || `<p class="hnote">${esc(t('dvr.series.none'))}</p>`}</div></div>`;
+  }).join('');
+}
+$('#dvrSeries').addEventListener('click', async (e) => {
+  const box = e.target.closest('[data-rule]');
+  if (!box) return;
+  const id = box.dataset.rule;
+  const tab = e.target.closest('[data-season]');
+  if (tab) { seriesSeason.set(id, Number(tab.dataset.season)); renderSeries(); return; }
+  const sdo = e.target.closest('[data-sdo]')?.dataset.sdo;
+  const rdo = e.target.closest('[data-do]');
+  try {
+    if (sdo === 'pause') {
+      const rule = seriesRules.find((r) => r.id === id);
+      await api(`/api/dvr/series/${id}`, { paused: !rule.paused });
+    } else if (sdo === 'del') {
+      if (!confirm(t('dvr.series.confirmRemove', { title: seriesRules.find((r) => r.id === id).title }))) return;
+      await api(`/api/dvr/series/${id}`, undefined, 'DELETE');
+    } else if (rdo) {
+      const recId = rdo.closest('[data-id]').dataset.id;
+      if (rdo.dataset.do === 'play') return openRecording(recId);
+      await api(`/api/dvr/recordings/${recId}`, undefined, 'DELETE');
+    } else return;
+  } catch (err) { say(err.message, true); }
+  await loadRecordings();
+});
 function fmtDateTime(s) { return new Date(s * 1000).toLocaleString(locale(), { dateStyle: 'short', timeStyle: 'short' }); }
 function renderRecordings() {
   const box = $('#dvrList');
   const groups = DVR_GROUPS.map(({ key, statuses }) => {
-    const rows = recordings.filter((r) => statuses.includes(r.status));
+    const rows = recordings.filter((r) => statuses.includes(r.status) && !r.series_id);    // series: in their own card
     if (!rows.length) return '';
     const items = rows.map((r) => {
       const chan = byId.get(r.channel_id);
-      const cancelable = r.status !== 'completed' && r.status !== 'failed';
       return `<div class="dvrrow" data-id="${esc(r.id)}"><div class="dvrname"><b>${esc(chan ? chan.name : r.channel_name || r.channel_id)}</b> ${esc(r.title)}` +
         `<small>${fmtDateTime(r.start_ts)} - ${fmtDateTime(r.stop_ts)} · ${esc(t('dvr.status.' + r.status))}</small></div><div class="dvrbtns">` +
-        (r.status === 'completed' ? `<button class="primary small dvrplay" data-do="play" type="button"><svg viewBox="0 0 16 16"><path d="M4 2l10 6-10 6z"/></svg>${esc(t('dvr.play'))}</button>` : '') +
-        `<button class="ghost small" data-do="del" type="button">${esc(cancelable ? t('dvr.cancel') : t('dvr.delete'))}</button>` +
-        '</div></div>';
+        recButtons(r) + '</div></div>';
     }).join('');
     return `<h4>${esc(t('dvr.group.' + key))}</h4>${items}`;
   }).join('');
@@ -1231,7 +1309,7 @@ function openRecording(id) {
   const r = recordings.find((x) => x.id === id);
   if (!r) return;
   const url = `/recordings/${encodeURIComponent(id)}.mp4`;
-  $('#recDlgTitle').textContent = r.title;
+  $('#recDlgTitle').textContent = r.series_id ? [r.title, epLabel(r), r.sub_title].filter(Boolean).join(' · ') : r.title;
   $('#recVideo').src = url;
   $('#recDownload').href = url;
   $('#recDlg').showModal();
