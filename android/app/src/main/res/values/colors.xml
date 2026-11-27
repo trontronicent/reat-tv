@@ -1,12 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Reat TV broadcast-monitor look, the same tokens as the web UI (app/static/style.css :root):
+     deep black, cyan for actions and focus, signal red for LIVE / what is running now. -->
 <resources>
-    <color name="bg">#0E1116</color>
-    <color name="panel">#161B22</color>
-    <color name="panel2">#1F2630</color>
-    <color name="text">#E6EDF3</color>
-    <color name="muted">#8B949E</color>
-    <color name="accent">#E5484D</color>
-    <color name="accent_dim">#5A1E22</color>
-    <color name="focus">#2D6CDF</color>
+    <color name="bg">#07090C</color>
+    <color name="panel">#0D1116</color>
+    <color name="panel2">#121921</color>
+    <color name="line">#1C2631</color>
+    <color name="line2">#2A384A</color>
+    <color name="text">#E8EEF4</color>
+    <color name="muted">#7A8998</color>
+    <color name="cyan">#19E3C2</color>
+    <color name="cyan_dim">#0FA88F</color>
+    <color name="on_cyan">#04211C</color>
+    <color name="live">#FF2D55</color>
+    <color name="amber">#FFB020</color>
+    <!-- roles -->
+    <color name="accent">@color/cyan</color>
+    <color name="focus">@color/cyan</color>
+    <color name="selected_bg">#0F2A27</color>
+    <color name="now_bg">#2A0F18</color>
     <color name="scrim">#CC000000</color>
 </resources>

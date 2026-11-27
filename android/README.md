@@ -19,12 +19,25 @@ If none of these answers, the app asks for the IP address and port. You can open
 | Channels (favorites by `fav_pos`) | `GET /api/channels` |
 | Now & next for all channels | `GET /api/epg/now` (refreshed every 60 s) |
 | Guide of one channel | `GET /api/epg/channel/{id}?hours=12` |
+| TV guide grid (60 channels and 24 h per call) | `GET /api/epg/guide?ids=…&from=…&to=…` |
+| Programme details (description, category) | `GET /api/epg/channel/{id}?from=…&to=…` |
 | Playback | `GET /stream/{id}.m3u8?t=box` |
+| Recordings | `GET /api/dvr/recordings` |
+| Schedule a recording from the guide | `POST /api/dvr/recordings` |
+| Play a finished recording (MP4, range requests) | `GET /recordings/{id}.mp4` |
 
 The `t=box` parameter gives this device the box's quality and format. With the fMP4 profile, that is a master playlist with separate audio and video tracks. The first request can take a while, because the server holds it until 3 segments exist. For that reason the player's read timeout is 45 s.
 
+Those 3 segments (6 s) are already there when playback starts, so the player buffers 4.5 s before it starts instead of ExoPlayer's 2.5 s. That costs only the download time, and an encoder that is still slower than real time right after a cold start no longer runs the buffer dry.
+
 ## Controls
 - **Channel list:** the D-pad moves the focus. The focused channel's guide appears on the right (on a phone, long-press a channel to see it). **OK** plays the channel.
+- **Guide** (tab *Programm*): a grid of the open list (favorites or all channels), like the web UI's guide.
+  - **Left/Right** go to the previous or next programme, **Up/Down** to the programme on the next channel at the same time.
+  - **Rewind/Fast-forward** move 3 hours, **CH+/CH−** a page, **Menu** or **0** jumps back to now.
+  - **OK** opens the details with **Watch** and **Record** (the server adds its padding).
+  - On a phone, drag to scroll and tap a programme.
+- **Recordings** (tab *Aufnahmen*): running and finished recordings, plus scheduled and failed ones with their state. Finished ones play as MP4: **Left/Right** seek 10 s (held: 30 s), **Rewind/Fast-forward** 1 min, **OK** pauses. Playback resumes where you left off. Deleting stays in the web app.
 - **Player:**
   - **Up/Down** switch to the channel above or below in the list.
   - **CH+/CH−** switch to the next or previous channel number.

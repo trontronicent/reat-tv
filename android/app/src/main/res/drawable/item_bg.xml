@@ -1,15 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Focus = cyan frame (the web UI's focus ring), playing = dark cyan tint with a cyan bar on the left. -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_focused="true">
-        <shape><solid android:color="@color/focus" /><corners android:radius="8dp" /></shape>
+        <shape><solid android:color="@color/selected_bg" /><stroke android:width="2dp" android:color="@color/cyan" /><corners android:radius="4dp" /></shape>
     </item>
     <item android:state_pressed="true">
-        <shape><solid android:color="@color/panel2" /><corners android:radius="8dp" /></shape>
+        <shape><solid android:color="@color/panel2" /><corners android:radius="4dp" /></shape>
     </item>
     <item android:state_activated="true">
-        <shape><solid android:color="@color/panel2" /><corners android:radius="8dp" /></shape>
+        <layer-list>
+            <item><shape><solid android:color="@color/panel2" /><corners android:radius="4dp" /></shape></item>
+            <item android:gravity="start|fill_vertical" android:width="3dp"><shape><solid android:color="@color/cyan" /></shape></item>
+        </layer-list>
     </item>
     <item>
-        <shape><solid android:color="@android:color/transparent" /><corners android:radius="8dp" /></shape>
+        <layer-list>
+            <item android:gravity="bottom|fill_horizontal" android:height="1dp"><shape><solid android:color="@color/line" /></shape></item>
+        </layer-list>
     </item>
 </selector>

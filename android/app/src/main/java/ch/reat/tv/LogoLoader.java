@@ -39,6 +39,7 @@ public final class LogoLoader {
         }
     };
     private static final Map<String, Long> FAILED = new HashMap<>();
+    private static final java.util.Set<String> LOADING = new java.util.HashSet<>();   // guarded by FAILED
     private static final ExecutorService POOL = Executors.newFixedThreadPool(3);
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static File dir;
@@ -102,6 +103,34 @@ public final class LogoLoader {
                 if (url.equals(view.getTag(R.id.logo))) view.setImageBitmap(fb);
             });
         });
+    }
+
+    /**
+     * For views that draw logos themselves (the guide grid): the bitmap if it is cached, else null, and starts
+     * loading it; `whenLoaded` runs on the main thread once it arrives.
+     */
+    public static Bitmap peek(String url, Runnable whenLoaded) {
+        if (url == null || url.isEmpty()) return null;
+        Bitmap hit = CACHE.get(url);
+        if (hit != null) return hit;
+        synchronized (FAILED) {
+            Long t = FAILED.get(url);
+            if (t != null && SystemClock.elapsedRealtime() - t < RETRY_MS) return null;
+            if (LOADING.contains(url)) return null;
+            LOADING.add(url);
+        }
+        POOL.execute(() -> {
+            Bitmap bmp = fromDisk(url);
+            if (bmp == null) bmp = fetch(url);
+            synchronized (FAILED) {
+                LOADING.remove(url);
+                if (bmp == null) FAILED.put(url, SystemClock.elapsedRealtime());
+            }
+            if (bmp == null) return;
+            CACHE.put(url, bmp);
+            MAIN.post(whenLoaded);
+        });
+        return null;
     }
 
     private static File file(String url) {

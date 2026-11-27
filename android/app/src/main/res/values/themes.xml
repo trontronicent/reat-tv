@@ -7,6 +7,17 @@
         <item name="android:statusBarColor">@color/bg</item>
         <item name="android:navigationBarColor">@color/bg</item>
         <item name="android:textColor">@color/text</item>
+        <item name="android:alertDialogTheme">@style/Theme.ReatTV.Dialog</item>
+    </style>
+
+    <!-- Dialogs in the panel colour with cyan buttons, like the web UI's dialogs. -->
+    <style name="Theme.ReatTV.Dialog" parent="android:Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/dialog_bg</item>
+        <item name="android:colorAccent">@color/cyan</item>
+        <item name="android:colorControlHighlight">#4019E3C2</item>
+        <item name="android:textColorPrimary">@color/text</item>
+        <item name="android:textColor">@color/text</item>
+        <item name="android:textColorSecondary">@color/muted</item>
     </style>
 
     <style name="Theme.ReatTV.Player">
@@ -25,7 +36,8 @@
         <item name="android:paddingTop">8dp</item>
         <item name="android:paddingBottom">8dp</item>
         <item name="android:layout_marginEnd">8dp</item>
-        <item name="android:textColor">@color/text</item>
+        <item name="android:textColor">@color/tab_text</item>
         <item name="android:textSize">16sp</item>
+        <item name="android:letterSpacing">0.04</item>
     </style>
 </resources>

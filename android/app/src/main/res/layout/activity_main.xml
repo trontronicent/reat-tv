@@ -16,14 +16,43 @@
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
-        <TextView
+        <ImageView
+            android:id="@+id/brand_mark"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:contentDescription="@string/app_name"
+            android:src="@drawable/brand_mark" />
+
+        <LinearLayout
+            android:id="@+id/wordmark"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginEnd="20dp"
-            android:text="@string/app_name"
-            android:textColor="@color/accent"
-            android:textSize="24sp"
-            android:textStyle="bold" />
+            android:layout_marginStart="10dp"
+            android:layout_marginEnd="22dp"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-condensed"
+                android:includeFontPadding="false"
+                android:letterSpacing="0.14"
+                android:text="REAT TV"
+                android:textColor="@color/text"
+                android:textSize="22sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:fontFamily="monospace"
+                android:includeFontPadding="false"
+                android:letterSpacing="0.3"
+                android:text="IPTV"
+                android:textColor="@color/cyan"
+                android:textSize="10sp" />
+        </LinearLayout>
 
         <HorizontalScrollView
             android:layout_width="0dp"
@@ -45,6 +74,16 @@
                     android:id="@+id/tab_all"
                     style="@style/TabButton"
                     android:text="@string/tab_all" />
+
+                <TextView
+                    android:id="@+id/tab_guide"
+                    style="@style/TabButton"
+                    android:text="@string/tab_guide" />
+
+                <TextView
+                    android:id="@+id/tab_rec"
+                    style="@style/TabButton"
+                    android:text="@string/tab_rec" />
 
                 <TextView
                     android:id="@+id/btn_server"
@@ -155,8 +194,9 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="14dp"
                     android:layout_marginBottom="6dp"
+                    android:letterSpacing="0.12"
                     android:text="@string/epg_title"
-                    android:textColor="@color/accent"
+                    android:textColor="@color/cyan"
                     android:textSize="14sp"
                     android:textStyle="bold" />
 

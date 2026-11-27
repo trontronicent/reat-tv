@@ -62,4 +62,14 @@ public final class Repo {
     public static void saveLastChannel(Context ctx, String id) {
         prefs(ctx).edit().putString("last", id).apply();
     }
+
+    /** Where a recording was left (ms), to continue there. */
+    public static long resume(Context ctx, String recId) {
+        return prefs(ctx).getLong("vod_" + recId, 0);
+    }
+
+    public static void saveResume(Context ctx, String recId, long ms) {
+        if (ms <= 0) prefs(ctx).edit().remove("vod_" + recId).apply();
+        else prefs(ctx).edit().putLong("vod_" + recId, ms).apply();
+    }
 }

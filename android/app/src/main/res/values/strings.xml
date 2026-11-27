@@ -32,4 +32,30 @@
     <string name="play_error">Playback error: %1$s</string>
     <string name="retrying">Retrying…</string>
     <string name="hint_player">▲▼ switch channel · OK info · Back list</string>
+    <string name="tab_guide">Guide</string>
+    <string name="tab_rec">Recordings</string>
+    <string name="guide_title">TV guide</string>
+    <string name="guide_nodata">no guide data</string>
+    <string name="guide_loading">Loading guide…</string>
+    <string name="guide_failed">Could not load the guide: %1$s</string>
+    <string name="guide_hint">◀▶ programme · ▲▼ channel · OK details · ⏪⏩ ±3 h · Back list</string>
+    <string name="guide_now">Now</string>
+    <string name="dlg_watch">Watch</string>
+    <string name="dlg_record">Record</string>
+    <string name="dlg_close">Close</string>
+    <string name="rec_scheduled">Recording scheduled: %1$s</string>
+    <string name="rec_failed">Could not schedule the recording: %1$s</string>
+    <string name="rec_title">Recordings</string>
+    <string name="rec_empty">No recordings yet. Schedule one in the guide (OK → Record) or in the web app.</string>
+    <string name="rec_loading">Loading recordings…</string>
+    <string name="rec_load_failed">Could not load recordings: %1$s</string>
+    <string name="st_scheduled">scheduled</string>
+    <string name="st_warming">starting</string>
+    <string name="st_recording">● recording</string>
+    <string name="st_remuxing">finishing</string>
+    <string name="st_failed">failed</string>
+    <string name="st_completed">ready</string>
+    <string name="rec_not_ready">This recording is not finished yet.</string>
+    <string name="vod_hint">◀▶ seek · OK pause · Back list</string>
+    <string name="vod_sep" translatable="false">" / "</string>
 </resources>

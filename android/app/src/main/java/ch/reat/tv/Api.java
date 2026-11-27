@@ -98,6 +98,76 @@ public final class Api {
         return out;
     }
 
+    /** GET /api/epg/guide?ids=..&from=..&to=.. (at most 60 ids and 24 h per call): {channel id: [{start, stop, title}]} */
+    public static Map<String, List<Programme>> guide(String base, List<String> ids, long from, long to)
+            throws IOException, JSONException {
+        String url = base + "/api/epg/guide?ids=" + Uri.encode(android.text.TextUtils.join(",", ids))
+                + "&from=" + from + "&to=" + to;
+        JSONObject o = new JSONObject(get(url, 5000, 20000));
+        Map<String, List<Programme>> out = new HashMap<>();
+        for (Iterator<String> it = o.keys(); it.hasNext(); ) {
+            String id = it.next();
+            JSONArray arr = o.optJSONArray(id);
+            List<Programme> list = new ArrayList<>();
+            if (arr != null) for (int i = 0; i < arr.length(); i++) list.add(Programme.from(arr.getJSONObject(i)));
+            out.put(id, list);
+        }
+        return out;
+    }
+
+    /** One programme with description and category: GET /api/epg/channel/{cid}?from=start-1&to=stop+1 */
+    public static Programme programmeDetail(String base, String cid, Programme p) throws IOException, JSONException {
+        JSONObject o = new JSONObject(get(base + "/api/epg/channel/" + Uri.encode(cid) + "?from=" + (p.start - 1)
+                + "&to=" + (p.stop + 1), 5000, 15000));
+        JSONArray arr = o.optJSONArray("programmes");
+        if (arr != null) for (int i = 0; i < arr.length(); i++) {
+            Programme x = Programme.from(arr.getJSONObject(i));
+            if (x.start == p.start && x.stop == p.stop) return x;
+        }
+        return p;
+    }
+
+    /** GET /api/dvr/recordings */
+    public static List<Recording> recordings(String base) throws IOException, JSONException {
+        JSONArray arr = new JSONArray(get(base + "/api/dvr/recordings", 5000, 15000));
+        List<Recording> out = new ArrayList<>();
+        for (int i = 0; i < arr.length(); i++) out.add(Recording.from(arr.getJSONObject(i)));
+        return out;
+    }
+
+    /** POST /api/dvr/recordings: schedule a programme (the server adds its padding). */
+    public static void scheduleRecording(String base, String cid, Programme p) throws IOException, JSONException {
+        JSONObject body = new JSONObject();
+        body.put("channel_id", cid);
+        body.put("title", p.title);
+        body.put("start", p.start);
+        body.put("stop", p.stop);
+        body.put("source", "epg");
+        HttpURLConnection con = (HttpURLConnection) new URL(base + "/api/dvr/recordings").openConnection();
+        con.setConnectTimeout(5000);
+        con.setReadTimeout(15000);
+        con.setRequestMethod("POST");
+        con.setDoOutput(true);
+        con.setRequestProperty("User-Agent", USER_AGENT);
+        con.setRequestProperty("Content-Type", "application/json");
+        try {
+            con.getOutputStream().write(body.toString().getBytes(StandardCharsets.UTF_8));
+            int code = con.getResponseCode();
+            if (code >= 400) {
+                InputStream in = con.getErrorStream();
+                String msg = in == null ? "" : new String(readAll(in), StandardCharsets.UTF_8);
+                throw new IOException("HTTP " + code + (msg.isEmpty() ? "" : ": " + shorten(msg)));
+            }
+        } finally {
+            con.disconnect();
+        }
+    }
+
+    /** A finished recording as MP4 (seekable, range requests): GET /recordings/{id}.mp4 */
+    public static String recordingUrl(String base, String id) {
+        return base + "/recordings/" + Uri.encode(id) + ".mp4";
+    }
+
     /** The stream: GET /stream/{cid}.m3u8?t=box */
     public static String streamUrl(String base, String cid) {
         return base + "/stream/" + Uri.encode(cid) + ".m3u8?t=" + TARGET;
@@ -118,13 +188,14 @@ public final class Api {
     }
 
     public static final class Programme {
-        public String title = "", desc = "";
+        public String title = "", desc = "", category = "";
         public long start, stop;   // unix seconds; stop 0 = unknown
 
         static Programme from(JSONObject o) {
             Programme p = new Programme();
             p.title = o.optString("title", "");
             p.desc = o.optString("desc", "").replace("\\n", "\n");
+            p.category = o.optString("category", "");
             p.start = o.optLong("start", 0);
             p.stop = o.optLong("stop", 0);
             return p;
@@ -158,6 +229,28 @@ public final class Api {
             JSONObject info = o.optJSONObject("info");
             if (info != null) c.res = info.optString("res", null);
             return c;
+        }
+    }
+
+    public static final class Recording {
+        public String id, channelId, channelName, title, status, error;
+        public long start, stop;
+
+        public boolean playable() {
+            return "completed".equals(status);
+        }
+
+        static Recording from(JSONObject o) {
+            Recording r = new Recording();
+            r.id = o.optString("id");
+            r.channelId = o.optString("channel_id");
+            r.channelName = o.optString("channel_name", "");
+            r.title = o.optString("title", "");
+            r.status = o.optString("status", "");
+            r.error = o.isNull("error") ? "" : o.optString("error", "");
+            r.start = o.optLong("start", 0);
+            r.stop = o.optLong("stop", 0);
+            return r;
         }
     }
 }

@@ -33,7 +33,7 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
     private final ExecutorService epgIo = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
 
-    private TextView status, message, clock, tabFav, tabAll, btnServer;
+    private TextView status, message, clock, tabFav, tabAll, tabGuide, tabRec, btnServer;
     private TextView detailName, detailNow, detailDesc;
     private ImageView detailLogo;
     private LinearLayout detail, epgRows, content;
@@ -70,6 +70,8 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
         clock = findViewById(R.id.clock);
         tabFav = findViewById(R.id.tab_fav);
         tabAll = findViewById(R.id.tab_all);
+        tabGuide = findViewById(R.id.tab_guide);
+        tabRec = findViewById(R.id.tab_rec);
         btnServer = findViewById(R.id.btn_server);
         content = findViewById(R.id.content);
         detail = findViewById(R.id.detail);
@@ -88,6 +90,10 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
         tab = Repo.savedTab(this);
         tabFav.setOnClickListener(v -> selectTab("fav", true));
         tabAll.setOnClickListener(v -> selectTab("all", true));
+        tabGuide.setOnClickListener(v -> openGuide());
+        tabRec.setOnClickListener(v -> {
+            if (loaded) startActivity(new Intent(this, RecordingsActivity.class));
+        });
         btnServer.setOnClickListener(v -> showServerDialog(null));
         applyOrientation();
         updateTabs();
@@ -276,6 +282,15 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
         });
     }
 
+    /** The full guide for the list that is open, starting at the focused channel. */
+    private void openGuide() {
+        if (!loaded) return;
+        Intent i = new Intent(this, GuideActivity.class);
+        i.putExtra(GuideActivity.EXTRA_TAB, tab);
+        i.putExtra(GuideActivity.EXTRA_FOCUS, focusedId);
+        startActivity(i);
+    }
+
     // ---- list callbacks
 
     @Override
@@ -360,7 +375,7 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
         TextView t = new TextView(this);
         t.setText(time);
         t.setTextSize(14);
-        t.setTextColor(getColor(running ? R.color.accent : R.color.muted));
+        t.setTextColor(getColor(running ? R.color.live : R.color.muted));
         t.setMinWidth(dp16(104));
         TextView n = new TextView(this);
         n.setText(title);
@@ -428,6 +443,10 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_GUIDE) {
+            openGuide();
+            return true;
+        }
         if (keyCode == KeyEvent.KEYCODE_MENU) {
             showServerDialog(null);
             return true;

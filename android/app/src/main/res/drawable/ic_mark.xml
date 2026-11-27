@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- The Reat TV mark (docs/logo.svg): cyan monitor, red "on air" dot. Scaled into the adaptive icon's safe zone. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#FFFFFF" android:pathData="M30,36h48a4,4 0 0 1 4,4v28a4,4 0 0 1 -4,4h-48a4,4 0 0 1 -4,-4v-28a4,4 0 0 1 4,-4z" />
-    <path android:fillColor="#E5484D" android:pathData="M48,44l14,10l-14,10z" />
-    <path android:fillColor="#FFFFFF" android:pathData="M44,76h20v3h-20z" />
+    <group android:translateX="30" android:translateY="30" android:scaleX="1.5" android:scaleY="1.5">
+        <path android:strokeColor="#19E3C2" android:strokeWidth="2.4" android:fillColor="#00000000"
+            android:pathData="M5,6h22a2,2 0 0 1 2,2v14a2,2 0 0 1 -2,2h-22a2,2 0 0 1 -2,-2v-14a2,2 0 0 1 2,-2z" />
+        <path android:strokeColor="#19E3C2" android:strokeWidth="2.4" android:pathData="M11,28h10" />
+        <path android:fillColor="#FF2D55" android:pathData="M16,15m-3.4,0a3.4,3.4 0 1 1 6.8,0a3.4,3.4 0 1 1 -6.8,0" />
+    </group>
 </vector>
