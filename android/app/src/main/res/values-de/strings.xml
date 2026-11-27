@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tab_fav">★ Favoriten</string>
+    <string name="tab_all">Alle Sender</string>
+    <string name="server">Server</string>
+    <string name="searching">Suche Reat TV im Netz …</string>
+    <string name="probing">Prüfe %1$s …</string>
+    <string name="scanning">Durchsuche %1$s …</string>
+    <string name="not_found">Reat TV wurde im Netz nicht gefunden. Gib die Adresse des PCs ein.</string>
+    <string name="connected">Verbunden: %1$s</string>
+    <string name="loading">Sender werden geladen …</string>
+    <string name="load_failed">Sender nicht ladbar: %1$s</string>
+    <string name="no_favs">Noch keine Favoriten. Markiere Sender in der Reat-TV-Web-App mit ★, dann erscheinen sie hier.</string>
+    <string name="no_channels">Keine Sender.</string>
+    <string name="now_title">Jetzt: %1$s</string>
+    <string name="next_title">Danach: %1$s</string>
+    <string name="no_epg">keine Programmdaten</string>
+    <string name="epg_title">Programm</string>
+    <string name="epg_none">Keine Programmdaten für diesen Sender.</string>
+    <string name="epg_loading">Programm wird geladen …</string>
+    <string name="offline">offline</string>
+    <string name="live">LIVE</string>
+    <string name="dlg_server_title">Reat-TV-Server</string>
+    <string name="dlg_host">IP-Adresse oder Name</string>
+    <string name="dlg_port">Port</string>
+    <string name="dlg_connect">Verbinden</string>
+    <string name="dlg_search">Neu suchen</string>
+    <string name="dlg_cancel">Abbrechen</string>
+    <string name="dlg_bad">Kein Reat TV unter %1$s</string>
+    <string name="starting">Starte %1$s …</string>
+    <string name="play_error">Wiedergabefehler: %1$s</string>
+    <string name="retrying">Neuer Versuch …</string>
+    <string name="hint_player">▲▼ Sender wechseln · OK Info · Zurück Liste</string>
+</resources>

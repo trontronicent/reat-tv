@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- TV overscan safe area -->
+    <dimen name="edge_h">48dp</dimen>
+    <dimen name="edge_v">27dp</dimen>
+</resources>

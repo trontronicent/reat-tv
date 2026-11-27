@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Reat TV</string>
+    <string name="tab_fav">★ Favorites</string>
+    <string name="tab_all">All channels</string>
+    <string name="server">Server</string>
+    <string name="searching">Searching for Reat TV on the network…</string>
+    <string name="probing">Checking %1$s …</string>
+    <string name="scanning">Scanning %1$s …</string>
+    <string name="not_found">Reat TV was not found on the network. Enter the address of the PC.</string>
+    <string name="connected">Connected: %1$s</string>
+    <string name="loading">Loading channels…</string>
+    <string name="load_failed">Could not load channels: %1$s</string>
+    <string name="no_favs">No favorites yet. Mark channels with ★ in the Reat TV web app, then they appear here.</string>
+    <string name="no_channels">No channels.</string>
+    <string name="now_title">Now: %1$s</string>
+    <string name="next_title">Next: %1$s</string>
+    <string name="no_epg">no guide data</string>
+    <string name="epg_title">Guide</string>
+    <string name="epg_none">No guide data for this channel.</string>
+    <string name="epg_loading">Loading guide…</string>
+    <string name="offline">offline</string>
+    <string name="live">LIVE</string>
+    <string name="dlg_server_title">Reat TV server</string>
+    <string name="dlg_host">IP address or name</string>
+    <string name="dlg_port">Port</string>
+    <string name="dlg_connect">Connect</string>
+    <string name="dlg_search">Search again</string>
+    <string name="dlg_cancel">Cancel</string>
+    <string name="dlg_bad">No Reat TV at %1$s</string>
+    <string name="starting">Starting %1$s …</string>
+    <string name="play_error">Playback error: %1$s</string>
+    <string name="retrying">Retrying…</string>
+    <string name="hint_player">▲▼ switch channel · OK info · Back list</string>
+</resources>
