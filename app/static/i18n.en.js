@@ -329,6 +329,7 @@ I18N.en = {
   'epgset.down': 'Move down',
   'epgset.refresh': 'Update now',
   'epgset.loading': 'Loading guide data …',
+  'epgset.progress': 'Loading guide data … {done}/{total} ({source} · {n} channels)',
   'epgset.never': 'No guide data loaded yet.',
   'epgset.age': 'Updated {age} ago · {n} channels with data',
   'status.fail': 'Status unavailable.',

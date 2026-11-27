@@ -105,3 +105,24 @@ def test_write_limited_enforces_size_cap(tmp_path):
     assert dest.read_bytes() == b"a" * 10 + b"b" * 10
     with pytest.raises(EpgError):
         write_limited([b"a" * 60, b"b" * 60], dest, 100)
+
+
+def test_refresh_reports_progress_and_resets(tmp_path):
+    seen = []
+    files = {PLUTO_URL: PLUTO_XML, DE_URL: DE_XML}
+    svc = make(tmp_path, files)
+    orig_dl = svc._download
+
+    def spy(url, dest):
+        seen.append(dict(svc.progress))
+        orig_dl(url, dest)
+
+    svc._download = spy
+    assert svc.status()["progress"] is None
+    assert svc.refresh(CHANNELS, ["de"]) is True
+    assert svc.status()["progress"] is None
+    assert [(p["done"], p["total"], p["current"]) for p in seen] == [
+        (0, 2, "pluto"),
+        (1, 2, "epgshare:de"),
+    ]
+    assert seen[1]["mapped"] == 1

@@ -58,12 +58,11 @@ button.small { padding: 4px 10px; }
 select { max-width: 100%; }
 
 /* ---------- Tabs & Filter ---------- */
-.tabs { display: grid; grid-template-columns: repeat(4, minmax(max-content, 1fr)) auto; border: 1px solid var(--line2); border-radius: 3px; overflow: hidden; }
-.tab { border: 0; border-radius: 0; background: transparent; color: var(--mute); font: 600 13px var(--head); letter-spacing: .1em; text-transform: uppercase; padding: 9px 6px; }
-.tab + .tab { border-left: 1px solid var(--line2); }
-@media (min-width: 821px) and (max-width: 1500px) { .tab:not(.tab-icon) { letter-spacing: .04em; padding-left: 4px; padding-right: 4px; font-size: 12px; } }
+.tabs { display: flex; flex-wrap: wrap; gap: 1px; background: var(--line2); border: 1px solid var(--line2); border-radius: 3px; overflow: hidden; }
+.tab { flex: 1 1 auto; border: 0; border-radius: 0; background: var(--panel); color: var(--mute); font: 600 13px var(--head); letter-spacing: .1em; text-transform: uppercase; padding: 9px 8px; }
+@media (min-width: 821px) and (max-width: 1500px) { .tab:not(.tab-icon) { letter-spacing: .04em; padding-left: 6px; padding-right: 6px; font-size: 12px; } }
 .tab { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tab-icon { padding: 9px 12px; font-size: 16px; }
+.tab-icon { flex: 0 0 auto; padding: 9px 12px; font-size: 16px; }
 .tab.on { background: var(--cyan); color: #04211c; }
 .tab.on:hover:not(:disabled) { border-color: transparent; }
 #favcount { font: 11px var(--mono); opacity: .8; }
@@ -153,6 +152,9 @@ select { max-width: 100%; }
 .epgnone { color: var(--mute); font-size: 13px; }
 #epgnext { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 2px; font-size: 13px; }
 .bar.wide { display: block; width: 100%; margin-top: 6px; }
+#epgprog { margin: 6px 0 8px; height: 4px; }
+#epgprog[hidden] { display: none; }
+#epgprogbar { transition: width .35s ease; }
 #epgstatus { white-space: pre-line; color: var(--mute); font: 12px var(--mono); margin: 8px 0; }
 .plexnote { margin: 8px 0; color: var(--mute); font-size: 13px; }
 ol.plexnote { padding-left: 20px; display: grid; gap: 2px; }
@@ -413,7 +415,7 @@ dialog[open] { animation: dlgin .16s ease-out; }
   .dhead .mark { width: 36px; height: 36px; color: var(--cyan); }
   .dhead .wordmark { flex: 1; min-width: 0; }
   #drawerNav { padding: 10px 8px; }
-  #drawerNav .tabs { display: flex; flex-direction: column; gap: 4px; border: 0; border-radius: 0; overflow: visible; }
+  #drawerNav .tabs { display: flex; flex-direction: column; gap: 4px; background: transparent; border: 0; border-radius: 0; overflow: visible; }
   #drawerNav .tab { display: flex; align-items: center; gap: 16px; min-height: 52px; padding: 0 16px; border: 0; border-radius: 3px;
     text-align: left; font-size: 15px; letter-spacing: .08em; overflow: visible; }
   #drawerNav .tab + .tab { border-left: 0; }

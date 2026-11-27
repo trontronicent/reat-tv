@@ -329,6 +329,7 @@ I18N.de = {
   'epgset.down': 'Nach unten',
   'epgset.refresh': 'Jetzt aktualisieren',
   'epgset.loading': 'Programmdaten werden geladen …',
+  'epgset.progress': 'Programmdaten werden geladen … {done}/{total} ({source} · {n} Sender)',
   'epgset.never': 'Noch keine Programmdaten geladen.',
   'epgset.age': 'Stand vor {age} · {n} Sender mit Daten',
   'status.fail': 'Status nicht abrufbar.',

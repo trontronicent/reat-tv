@@ -255,8 +255,11 @@ function updateScope() {
 /* ---------- Einstellungen: Programmdaten ---------- */
 let epgTimer = 0;
 let epgSources = [];
+let epgSourcesShown = '';     // what the list shows: while loading it is polled every second, re-render only on change
+let epgCountryLabels = {};
 function renderEpgSources(d) {
   epgSources = d.sources;
+  epgSourcesShown = JSON.stringify(d);
   $('#epgfolder').textContent = t('epgset.folder', { path: d.folder });
   $('#epgsources').innerHTML = epgSources.map((s, i) => {
     const state = s.error ? t('epgset.broken', { why: s.error }) : !s.enabled ? t('epgset.off') : s.message ? t('epgset.failed', { why: s.message }) : t('epgset.count', { n: s.channels });
@@ -287,21 +290,46 @@ $('#epgsources').addEventListener('click', (e) => {
   saveEpgSources();
 });
 let epgWasRunning = false;
+/** "epgshare:de" -> "epgshare01 · Deutschland", a plugin id -> its name. */
+function epgSourceLabel(id) {
+  if (!id) return '…';
+  const m = /^epgshare:(.+)$/.exec(id);
+  if (m) return `epgshare01 · ${epgCountryLabels[m[1]] || m[1]}`;
+  const s = epgSources.find((x) => x.id === id);
+  return s ? s.name : id;
+}
 async function refreshEpgStatus() {
   clearTimeout(epgTimer);
   let running = false;
   try {
-    const [st, co, so] = await Promise.all([api('/api/epg/status'), api('/api/epg/countries'), api('/api/epg/sources')]);
-    renderEpgSources(so);
+    const box = $('#epgcountries');
+    const [st, so, co] = await Promise.all([
+      api('/api/epg/status'),
+      api('/api/epg/sources'),
+      box.dataset.ready && epgWasRunning ? Promise.resolve(null) : api('/api/epg/countries'),
+    ]);
+    if (JSON.stringify(so) !== epgSourcesShown) renderEpgSources(so);   // (re-rendering would eat a click in the list)
+    if (co) co.available.forEach((a) => { epgCountryLabels[a.code] = a.code.length === 2 ? countryName(a.code) : a.label; });
     running = st.running;
+    const p = running && st.progress;
     const age = st.updated ? Math.round((nowSec() - st.updated) / 60) : null;
-    const lines = [running ? t('epgset.loading')
+    const head = p && p.total
+      ? t('epgset.progress', { done: p.done, total: p.total, source: epgSourceLabel(p.current), n: p.mapped || 0 })
+      : running ? t('epgset.loading')
       : (age == null ? t('epgset.never')
-        : t('epgset.age', { age: age < 90 ? t('dur.min', { n: age }) : t('dur.h', { n: Math.round(age / 60) }), n: st.mapped }))];
+        : t('epgset.age', { age: age < 90 ? t('dur.min', { n: age }) : t('dur.h', { n: Math.round(age / 60) }), n: st.mapped }));
+    const lines = [head];
     st.sources.filter((s) => !s.ok).forEach((s) => lines.push(`⚠ ${s.source}: ${serverMsg(s.message)}`));
     $('#epgstatus').textContent = lines.join('\n');
-    const box = $('#epgcountries');
-    if (!box.dataset.ready || box.dataset.sel !== co.selected.join(',')) {
+    const prog = $('#epgprog');
+    if (p && p.total) {
+      prog.hidden = false;
+      $('#epgprogbar').style.width = `${Math.max(4, Math.round((p.done / p.total) * 100))}%`;
+    } else {
+      prog.hidden = true;
+      $('#epgprogbar').style.width = '0%';
+    }
+    if (co && (!box.dataset.ready || box.dataset.sel !== co.selected.join(','))) {
       box.dataset.ready = '1';
       box.dataset.sel = co.selected.join(',');
       box.innerHTML = co.available.map((a) =>
@@ -310,8 +338,8 @@ async function refreshEpgStatus() {
     $('#epgRefresh').disabled = running;
     if (!running && epgWasRunning) { epgWasRunning = false; tickEpg(); }
     if (running) epgWasRunning = true;
-  } catch (_) { $('#epgstatus').textContent = t('status.fail'); }
-  epgTimer = setTimeout(refreshEpgStatus, running ? 4000 : 30000);
+  } catch (_) { $('#epgstatus').textContent = t('status.fail'); $('#epgprog').hidden = true; }
+  epgTimer = setTimeout(refreshEpgStatus, running ? 1000 : 30000);
 }
 
 $('#epgcountries').addEventListener('change', async () => {

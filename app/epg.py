@@ -76,12 +76,13 @@ class EpgService:
         self._clock = clock
         self._lock = threading.Lock()
         self.running = False
+        self.progress: dict | None = None
 
     def now(self) -> int:
         return int(self._clock())
 
     def status(self) -> dict:
-        return {**self.db.status(), "running": self.running}
+        return {**self.db.status(), "running": self.running, "progress": self.progress}
 
     def catalog(self, prefs: dict | None = None) -> list[dict]:
         """All sources in the chosen order. Built-in ones are on by default, new plugins off."""
@@ -156,13 +157,17 @@ class EpgService:
             now = self.now()
             sources = self._sources(countries, prefs)
             have: dict[str, int] = {}                          # channel id -> covered seconds of the next COVER
-            for source in sources:
+            total = len(sources)
+            for i, source in enumerate(sources):
+                self.progress = {"done": i, "total": total, "current": source.id, "mapped": len(have)}
                 wanted = [ch for ch in channels if have.get(ch.id, 0) < COVER]
                 self._load(source, wanted, have, now)
+                self.progress = {"done": i + 1, "total": total, "current": source.id, "mapped": len(have)}
             self.db.prune_sources({s.id for s in sources})
             return True
         finally:
             self.running = False
+            self.progress = None
             self._lock.release()
 
     def _load(self, source: Source, wanted: list[Channel], have: dict[str, int], now: int) -> None:

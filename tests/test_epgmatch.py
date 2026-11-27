@@ -50,3 +50,47 @@ def test_epgshare_ambiguity_prefers_exact_then_gives_up():
 
 def test_epgshare_ignores_channels_without_ids_or_names():
     assert match_epgshare([ch("g", "", "")], [EpgChannel("X.de", ("X",))]) == {}
+
+
+def test_epgshare_strips_quality_tokens_and_aliases():
+    epg = [
+        EpgChannel("ORF.3.at", ("ORF 3",)),
+        EpgChannel("ZDFinfo.de", ("ZDFinfo",)),
+        EpgChannel("SRF.zwei.ch", ("SRF zwei",)),
+        EpgChannel("NITRO.de", ("NITRO",)),
+        EpgChannel("nick.de", ("nick",)),
+        EpgChannel("Nickelodeon.ch", ("Nickelodeon",)),
+    ]
+    chans = [
+        ch("o", "ORF III HD (720p)", "ORFIII.at@HD"),
+        ch("z", "zdf info HD", "zdfinfohd.de"),
+        ch("s", "SRF2 FHD", "SRF2.ch"),
+        ch("n", "nitro. HD", "rtlnitro.de"),
+        ch("k", "comedy central+1 D", "nickelodeon.de"),
+    ]
+    assert match_epgshare(chans, epg) == {
+        "o": "ORF.3.at",
+        "z": "ZDFinfo.de",
+        "s": "SRF.zwei.ch",
+        "n": "NITRO.de",
+        "k": "nick.de",
+    }
+
+
+def test_epgshare_uhd_channel_in_epg_is_its_own_channel():
+    # "CANAL+ UHD" in the EPG is another programme: it must neither take "Canal+ HD" nor block it
+    epg = [EpgChannel("CANAL+.fr", ("CANAL+",)), EpgChannel("CANAL+.UHD.fr", ("CANAL+ UHD",))]
+    assert match_epgshare([ch("c", "Canal+ HD", "CanalPlus.fr")], epg) == {"c": "CANAL+.fr"}
+    assert match_epgshare([ch("u", "CANAL+ UHD", "")], epg) == {"u": "CANAL+.UHD.fr"}
+    # in a playlist UHD is only the stream quality
+    assert match_epgshare([ch("p", "3+ UHD", "3Plus.ch@SD")], [EpgChannel("3+.ch", ("3+",))]) == {"p": "3+.ch"}
+
+
+def test_epgshare_us2_suffix_and_east_feed_disambiguation():
+    epg = [
+        EpgChannel("Syfy.HD.us2", ("Syfy HD",)),
+        EpgChannel("Syfy.HD.(Pacific).us2", ("Syfy HD (Pacific)",)),
+        EpgChannel("SyFy.de", ("SyFy",)),
+    ]
+    assert match_epgshare([ch("sy", "SYFY (720p)", "SYFY.us@East")], epg) == {"sy": "Syfy.HD.us2"}
+    assert match_epgshare([ch("syp", "SYFY", "SYFY.us@Pacific")], epg) == {"syp": "Syfy.HD.(Pacific).us2"}
