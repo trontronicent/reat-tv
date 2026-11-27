@@ -44,14 +44,17 @@ def title_matches(rule: dict, title: str) -> bool:
     return got == want if rule.get("match") != "prefix" else bool(want) and got.startswith(want)
 
 
-def classify(p: dict, learned=None) -> tuple[ep.Number | None, ep.Number | None]:
-    """-> (number for the label, number reliable enough for duplicate decisions). Guide > text > learned."""
+def classify(p: dict, learned=None, external=None) -> tuple[ep.Number | None, ep.Number | None]:
+    """-> (number for the label, number reliable enough for duplicate decisions). Guide > text > learned; an
+    external lookup (TVmaze) only fills the label, it never makes an airing a duplicate."""
     guide = ep.Number(p.get("season"), p.get("episode"), p.get("part"), "epg") if p.get("episode") is not None or p.get("season") is not None else None
     text = ep.from_text(p.get("sub_title", ""), p.get("title", ""), p.get("desc", ""))
     num = ep.best(guide, text)
     if (num is None or not num.complete) and learned is not None and p.get("sub_title"):
         num = ep.best(num, learned(p["title"], p["sub_title"]))
     reliable = num if num is not None and num.complete else None
+    if reliable is None and external is not None and p.get("sub_title"):
+        num = ep.best(num, external(p["title"], p["sub_title"]))
     return num, reliable
 
 
@@ -78,7 +81,7 @@ def recording_counts(rec: dict) -> bool:
     return dur is None or dur >= MIN_COMPLETE * want      # duration unknown (not probed yet): trust completed
 
 
-def plan(rule: dict, programmes: list[dict], recordings: list[dict], now: int, *, learned=None,
+def plan(rule: dict, programmes: list[dict], recordings: list[dict], now: int, *, learned=None, external=None,
          pad: tuple[int, int] = (0, 0)) -> tuple[list[dict], list[tuple[str, dict]], dict]:
     """Pure: -> (new recordings, [(recording id, changed fields)], rule fields to update).
     `programmes`: the rule channel's guide rows; `recordings`: all recordings of this rule."""
@@ -102,7 +105,7 @@ def plan(rule: dict, programmes: list[dict], recordings: list[dict], now: int, *
             continue
         if rule.get("new_only") and p.get("repeat"):
             continue
-        label_num, reliable = classify(p, learned)
+        label_num, reliable = classify(p, learned, external)
         cands.append({"p": p, "num": label_num, "reliable": reliable,
                       "keys0": ep.identities(p["title"], p.get("sub_title", ""), p.get("desc", ""), reliable)})
     ok = _desc_ok(cands)
@@ -191,8 +194,9 @@ def media_duration(ffmpeg: str):
 class SeriesPlanner:
     """Runs `plan` for every rule against the store, the guide and the DVR (call from a worker thread)."""
 
-    def __init__(self, store, epgdb, dvr, *, probe_duration=None, clock=time.time):
+    def __init__(self, store, epgdb, dvr, *, probe_duration=None, lookup=None, clock=time.time):
         self.store, self.epgdb, self.dvr = store, epgdb, dvr
+        self.lookup = lookup                  # app.episodelookup.EpisodeLookup or None
         self._probe = probe_duration          # path -> seconds or None
         self._clock = clock
 
@@ -215,7 +219,8 @@ class SeriesPlanner:
                 r["duration"] = self._probe(r["file_path"])
                 self.store.update_recording(r["id"], duration=r["duration"])
         progs = self.epgdb.channel_programmes(rule["channel_id"], now - 3 * 3600, now + HORIZON)
-        new, updates, rule_changes = plan(rule, progs, recs, now, learned=self.epgdb.learned, pad=pad)
+        new, updates, rule_changes = plan(rule, progs, recs, now, learned=self.epgdb.learned,
+                                          external=self.lookup.lookup if self.lookup else None, pad=pad)
         if rule_changes:
             self.store.update_series(rule["id"], **rule_changes)
         for rec_id, fields in updates:

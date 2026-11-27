@@ -18,6 +18,7 @@ from app.channels import ChannelBook
 from app.dvr import DvrScheduler
 from app.epg import COUNTRIES, DEFAULT_COUNTRIES, EpgService
 from app.epgdb import EpgDb
+from app.episodelookup import EpisodeLookup
 from app.planning import Planner
 from app.playlist import Channel, Playlist
 from app.relays import RelayHub
@@ -102,7 +103,7 @@ class Core:
 
 def build_core(settings: Settings, *, client=None, playlist=None, store=None, transcoder=None, caster=None, encoders=None, epg=None,
                ts_stream=None, source_probe=None, sr_ready=None, autostart=None, net_provider=None, slate_bytes=None,
-               dvr_popen=None, dvr_run=None, dvr_clock=None) -> Core:
+               dvr_popen=None, dvr_run=None, dvr_clock=None, episode_lookup=True) -> Core:
     """The keyword arguments substitute services (for tests); without them, the real ones are created."""
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     store = store or Store(settings.data_dir / "store.json")
@@ -149,7 +150,9 @@ def build_core(settings: Settings, *, client=None, playlist=None, store=None, tr
     dvr = DvrScheduler(store, client, settings, popen=dvr_popen or subprocess.Popen,
                        run=dvr_run or subprocess.run, clock=dvr_clock or time.time)
     epg = epg or EpgService(EpgDb(settings.data_dir / "epg.sqlite"), settings.data_dir / "epg", plugin_dir=settings.data_dir / "plugins")
-    series = SeriesPlanner(store, epg.db, dvr, probe_duration=media_duration(settings.ffmpeg), clock=dvr_clock or time.time)
+    lookup = EpisodeLookup(epg.db._con, epg.db._lock) if episode_lookup else None
+    series = SeriesPlanner(store, epg.db, dvr, probe_duration=media_duration(settings.ffmpeg), lookup=lookup,
+                           clock=dvr_clock or time.time)
     return Core(settings=settings, store=store, playlist=playlist, client=client, book=book, planner=planner, transcoder=transcoder, relays=relays,
                 activity=Activity(release),
                 caster=caster or CastController(saved_box.get("host", settings.cast_host), saved_box.get("name", settings.cast_name)),

@@ -75,7 +75,8 @@ def build_env(tmp_path, slate="off", **app_kwargs):
                      clock=lambda: NOW)
     sources = Sources()  # Sender-Id -> {"height": ..., "width": ..., "fps": ..., "vindex": ...}: was die Quelle "hat"
     app = create_app(settings, client=client, playlist=playlist, store=store, transcoder=tx, caster=caster,
-                     encoders=ENCODERS, epg=epg, ts_stream=ts, source_probe=lambda ch: sources.get(ch.id, {}), slate_bytes=b"SLATE", **app_kwargs)
+                     encoders=ENCODERS, epg=epg, ts_stream=ts, source_probe=lambda ch: sources.get(ch.id, {}), slate_bytes=b"SLATE",
+                     episode_lookup=False, **app_kwargs)    # no internet in tests
     test_client = TestClient(app)
     test_client.post("/api/slate", json={"mode": slate})    # die meisten Tests wollen die Streams unverändert (ohne Übergangsbild)
     return SimpleNamespace(client=test_client, app=app, seen=seen, tx=tx, caster=caster, settings=settings, epg=epg,
