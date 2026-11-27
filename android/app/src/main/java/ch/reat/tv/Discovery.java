@@ -41,13 +41,17 @@ public final class Discovery {
     }
 
     /** Blocking; returns the base URL or null. Call off the main thread. */
-    public static String find(Context ctx, Listener listener) {
+    public static String find(Context ctx, boolean scanOnly, Listener listener) {
         Set<String> first = new LinkedHashSet<>();
         String saved = Repo.savedBase(ctx);
         if (saved != null) first.add(saved);
         Net net = network(ctx);
         for (String gw : net.gateways) first.add(base(gw, PORT));
         first.add(base(HOTSPOT_PC, PORT));
+        if (scanOnly) {
+            Log.i(TAG, "discovery: scan_only, skipping direct probes");
+            first.clear();
+        }
 
         for (String b : first) {
             listener.onStatus(ctx.getString(R.string.probing, b.replace("http://", "")));
@@ -60,7 +64,9 @@ public final class Discovery {
             byte[] a = own.getAddress();
             String prefix = (a[0] & 255) + "." + (a[1] & 255) + "." + (a[2] & 255) + ".";
             listener.onStatus(ctx.getString(R.string.scanning, prefix + "0/24"));
+            long t0 = System.currentTimeMillis();
             String found = sweep(prefix, a[3] & 255);
+            Log.i(TAG, "discovery: sweep of " + prefix + "0/24 took " + (System.currentTimeMillis() - t0) + "ms");
             if (found != null) {
                 Log.i(TAG, "discovery: found " + found + " (subnet sweep)");
                 return found;

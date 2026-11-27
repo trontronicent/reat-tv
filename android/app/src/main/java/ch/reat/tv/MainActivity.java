@@ -64,6 +64,7 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
+        LogoLoader.init(this);
         status = findViewById(R.id.status);
         message = findViewById(R.id.message);
         clock = findViewById(R.id.clock);
@@ -104,6 +105,7 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
     private void applyOrientation() {
         boolean land = getResources().getConfiguration().orientation != Configuration.ORIENTATION_PORTRAIT;
         content.setOrientation(land ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        clock.setVisibility(land ? View.VISIBLE : View.GONE);   // narrow header: the tabs need the room
         LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) list.getLayoutParams();
         LinearLayout.LayoutParams dp = (LinearLayout.LayoutParams) detail.getLayoutParams();
         if (land) {
@@ -154,7 +156,10 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
     private void discover() {
         showMessage(getString(R.string.searching));
         io.execute(() -> {
-            String found = Discovery.find(this, text -> main.post(() -> status.setText(text)));
+            // debug builds only: `adb shell am start -n ch.reat.tv/.MainActivity --ez scan_only true` tests the subnet scan
+            boolean scanOnly = (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+                    && getIntent().getBooleanExtra("scan_only", false);
+            String found = Discovery.find(this, scanOnly, text -> main.post(() -> status.setText(text)));
             main.post(() -> {
                 if (found != null) {
                     connect(found);
