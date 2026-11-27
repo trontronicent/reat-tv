@@ -6,3 +6,5 @@ psutil>=6.0
 pytest>=8.0
 pillow>=10.1
 playwright>=1.40
+# PC screen for viewers (screen-helper.ps1): WASAPI loopback of what the PC plays
+PyAudioWPatch>=0.2; sys_platform == "win32"

@@ -29,6 +29,7 @@ Browse M3U channel lists, watch in the browser, cast to your TV, and use it all 
 | 📺 **Watch anywhere** | Play channels in any browser on your network, with a dedicated phone layout. |
 | 📡 **Cast to your TV** | Send streams to any Google Cast device (MPEG-TS and fMP4 profiles, Xiaomi auto-detection, 6s live-edge offset + 3-segment prebuffer, shared Browser/Box jobs). |
 | 📱 **Android TV app** | Native Reat TV player for Android TV, Google TV and phones (Media3/ExoPlayer, see [`android/`](android/README.md)). It plays the stream itself instead of casting, which avoids the Xiaomi box's Cast encoder and buffering problems. With a TV guide grid, recording from the guide and playback of recordings. |
+| 🖥️ **PC screen for viewers** | The app shows the PC's desktop and sound on the TV, about 1 s behind, for people watching along. Opt-in: only while `screen-helper.ps1` runs and a device is watching. 1080p60, x264 on the CPU so games keep the GPU. |
 | 🎬 **Plex Live TV** | Reat TV appears as a network tuner. Your favorites become Plex channels with a guide. |
 | 🗓️ **Program guide** | EPG data from Pluto TV, epgshare01 and your own JSON or Python plugins, refreshed daily. |
 | 🩺 **Stream tests** | Quick list checks, a 1-minute stability test, automatic live stability grading (`★ Top`, `Stable`, `Unstable`, `Unusable`), and custom filters. |
