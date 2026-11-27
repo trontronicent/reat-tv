@@ -27,6 +27,7 @@ import androidx.media3.common.Timeline;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.DecoderCounters;
 import androidx.media3.exoplayer.DecoderReuseEvaluation;
+import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.exoplayer.hls.HlsMediaSource;
@@ -51,6 +52,13 @@ public class PlayerActivity extends Activity {
     private static final long ZAP_DELAY_MS = 700;
     private static final long INFO_MS = 5000;
     private static final int MAX_RETRIES = 6;
+    /**
+     * Buffer before playback starts. The server answers the first playlist only once 3 segments (6 s) exist and
+     * starts the player 6 s behind live (#EXT-X-START), so up to 6 s are downloadable at once: waiting for 4.5 s
+     * costs only the download (LAN), not wall time, and a cold encoder that is briefly slower than real time no
+     * longer drains a 2.5 s start buffer (ExoPlayer's default). Above ~6 s the player would wait for new segments.
+     */
+    private static final int START_BUFFER_MS = 4500;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private ExoPlayer player;
@@ -166,8 +174,16 @@ public class PlayerActivity extends Activity {
                 .setConnectTimeoutMs(15_000)
                 .setReadTimeoutMs(45_000)
                 .setAllowCrossProtocolRedirects(true);
+        DefaultLoadControl load = new DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                        Math.max(START_BUFFER_MS, DefaultLoadControl.DEFAULT_MIN_BUFFER_MS),
+                        DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
+                        START_BUFFER_MS,
+                        DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS)
+                .build();
         player = new ExoPlayer.Builder(this)
                 .setMediaSourceFactory(new HlsMediaSource.Factory(http))
+                .setLoadControl(load)
                 .build();
         player.addAnalyticsListener(new Stats());
         player.addListener(new Player.Listener() {
