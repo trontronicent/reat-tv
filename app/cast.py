@@ -13,6 +13,7 @@ log = logging.getLogger("cast")
 
 ACTIVE_STATES = {"PLAYING", "BUFFERING", "PAUSED", "LOADING"}
 MEDIA_STATUS_WAIT = 2.0  # seconds status() waits for the media status after a fresh connection
+LAUNCH_WAIT = 15.0       # seconds play() waits at most for the Default Media Receiver to start
 DISCOVER_COOLDOWN = 30.0  # seconds between mDNS rediscovery attempts while status() sees the box offline
 STREAM_RE = re.compile(r"/stream/([0-9a-f]{12})\.m3u8")
 
@@ -230,8 +231,12 @@ class CastController:
                     mc = self._connect().media_controller
                     # If a foreign app (e.g. Plex) is running, it rejects the LOAD immediately:
                     # start the Default Media Receiver first (no-op if it's already running).
-                    mc.launch()
-                    mc.block_until_active(timeout=15)
+                    # Wait for the launch callback (the receiver reports the app as running, ~3 s), not for
+                    # block_until_active: that waits for a media session, which only exists after the LOAD,
+                    # so it always ran into its full timeout here (15 s lost on every cast).
+                    launched = threading.Event()
+                    mc.launch(callback_function=lambda *_a: launched.set())
+                    launched.wait(LAUNCH_WAIT)
                     mc.play_media(url, content_type, title=title, stream_type="LIVE")
                     mc.block_until_active(timeout=15)
                     return

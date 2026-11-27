@@ -184,3 +184,13 @@ def test_the_source_needs_a_known_aspect_ratio_for_the_model_but_not_for_lanczos
     set_best(env_ai)
     env_ai.client.get(f"/stream/{ZDF}.m3u8?t=browser")
     assert env_ai.tx.specs[0][1].src_size == (1024, 576)
+
+
+def test_the_model_tier_never_gets_split_audio_video(env_ai):
+    # sr.launch writes plain HLS (index.m3u8): a split job would wait for media0.m3u8 forever and time out.
+    env_ai.sources[ZDF] = SD
+    env_ai.client.post("/api/cast/profile", json={"mode": "fmp4"})
+    set_best(env_ai, "box")
+    env_ai.client.get(f"/stream/{ZDF}.m3u8?t=box")
+    ai_jobs = [fmt for (_p, s), fmt in zip(env_ai.tx.specs, env_ai.tx.fmts) if s is not None and s.ai]
+    assert ai_jobs and "fmp4split" not in ai_jobs

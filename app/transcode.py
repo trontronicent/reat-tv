@@ -27,6 +27,8 @@ CID_RE = re.compile(r"^[0-9a-f]{12}(-[a-z0-9]{1,24})?$")
 HEVC_CODECS = {"nvenc": ("hevc_nvenc", ["-preset", "p4"]), "qsv": ("hevc_qsv", ["-preset", "veryfast"]),
                "amf": ("hevc_amf", [])}  # no entry (CPU): H.264, x265 is too slow for live
 NAME_RE = re.compile(r"^[\w.\-]+$")
+FMP4_SPLIT = "fmp4split"   # fMP4 with audio and video as separate renditions (see hls_args)
+SPLIT_VIDEO_PLAYLIST = "media0.m3u8"
 
 
 def detect_encoders(ffmpeg: str, run=subprocess.run) -> list[dict]:
@@ -63,9 +65,20 @@ def hls_args(outdir: Path | str, hls_time: int = 2, fmt: str = "mpegts") -> list
         "-hls_flags", "delete_segments+independent_segments",
     ]
     ext = "ts"
-    if fmt == "fmp4":
+    if fmt in ("fmp4", FMP4_SPLIT):
         base += ["-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4"]
         ext = "m4s"
+    if fmt == FMP4_SPLIT:
+        # Audio and video as separate renditions: index.m3u8 becomes the master playlist, media0/media1.m3u8 the
+        # video/audio playlists (init_0/init_1.mp4, seg0_/seg1_*.m4s). The Cast receiver puts a muxed fMP4 into one
+        # SourceBuffer in MSE 'sequence' mode; the slightly different A/V segment ends then leave gaps it seeks over
+        # every few seconds (measured on the Xiaomi box: 19 seeks/min muxed, 1 split).
+        base += ["-var_stream_map", "v:0,agroup:aud a:0,agroup:aud,default:yes", "-master_pl_name", "index.m3u8"]
+        if isinstance(outdir, str) and outdir.startswith(("http://", "https://")):
+            url = outdir.rstrip("/")
+            return [*base, "-method", "PUT", "-hls_segment_filename", f"{url}/seg%v_%05d.m4s", f"{url}/media%v.m3u8"]
+        p = Path(outdir)
+        return [*base, "-hls_segment_filename", str(p / "seg%v_%05d.m4s"), str(p / "media%v.m3u8")]
     if isinstance(outdir, str) and outdir.startswith(("http://", "https://")):
         url = outdir.rstrip("/")
         return [*base, "-method", "PUT", "-hls_segment_filename", f"{url}/seg%05d.{ext}", f"{url}/index.m3u8"]
@@ -125,15 +138,20 @@ def build_ts_cmd(ffmpeg: str, channel: Channel, spec=None, encoder: str = "nvenc
     return [*cmd, *scale_args(spec), "-c:v", codec, *extra, "-pix_fmt", "yuv420p", "-g", "50", "-c:a", "copy", "-f", "mpegts", "-mpegts_flags", "+resend_headers", "pipe:1"]
 
 
+URI_ATTR = re.compile(r'URI="([\w.\-]+)"')
+
+
 def rewrite_tx_playlist(text: str, cid: str) -> str:  # cid = job key
+    """Job playlist for the client: absolute /tx/ addresses, live start a few seconds behind the edge.
+    Works for media playlists and for the master playlist of a split job (no #EXTINF there, so no EXT-X-START)."""
     out, has_start = [], "#EXT-X-START:" in text
     for line in text.splitlines():
         s = line.strip()
         if not has_start and s.startswith("#EXTINF:"):
             out.append("#EXT-X-START:TIME-OFFSET=-6.0")
             has_start = True
-        if s.startswith("#EXT-X-MAP:") and 'URI="init.mp4"' in s:
-            out.append(line.replace('URI="init.mp4"', f'URI="/tx/{cid}/init.mp4"'))
+        if s.startswith(("#EXT-X-MAP:", "#EXT-X-MEDIA:")) and URI_ATTR.search(s):
+            out.append(URI_ATTR.sub(lambda m: f'URI="/tx/{cid}/{m[1]}"', line))
         else:
             out.append(f"/tx/{cid}/{s}" if s and not s.startswith("#") else line)
     return "\n".join(out) + "\n"
@@ -222,6 +240,7 @@ class _Job:
     playlist: str | None = None
     segments: dict[str, bytes] = field(default_factory=dict)
     fmt: str = "mpegts"
+    playlists: dict[str, str] = field(default_factory=dict)
 
 
 class TranscodeManager:
@@ -254,12 +273,16 @@ class TranscodeManager:
             job = self._jobs.get(key)
             if not job or job.gen != gen:
                 return
-            if name == "index.m3u8":
-                job.playlist = data.decode("utf-8", errors="replace")
+            if name.endswith(".m3u8"):
+                text = data.decode("utf-8", errors="replace")
+                job.playlists[name] = text
+                if name == "index.m3u8":
+                    job.playlist = text
             else:
                 job.segments[name] = data
-                while len(job.segments) > MAX_SEGMENTS:
-                    victim = next((k for k in job.segments if k != "init.mp4"), None)
+                limit = MAX_SEGMENTS * (2 if job.fmt == FMP4_SPLIT else 1)   # (split: video and audio segments)
+                while len(job.segments) > limit:
+                    victim = next((k for k in job.segments if not k.startswith("init")), None)
                     if victim is None:
                         break
                     del job.segments[victim]
@@ -326,20 +349,39 @@ class TranscodeManager:
         job = self._jobs.get(cid)
         return bool(job and job.proc.poll() is None)
 
+    @staticmethod
+    def _job_text(job: _Job, name: str) -> str | None:
+        if name in job.playlists:
+            return job.playlists[name]
+        try:
+            return (job.dir / name).read_text(encoding="utf-8")
+        except OSError:
+            return None
+
     def read_playlist(self, cid: str) -> str | None:
+        """The media playlist that shows how far the job is (for split jobs: the video playlist), once it lists
+        segments. What the client gets is entry_playlist()."""
         with self._lock:
             job = self._jobs.get(cid)
             if not job:
                 return None
             self.touch(cid)
-            if job.playlist is not None:
-                return job.playlist if (".ts" in job.playlist or ".m4s" in job.playlist) else None
-            job_dir = job.dir
-        try:
-            text = (job_dir / "index.m3u8").read_text(encoding="utf-8")
-        except OSError:
-            return None
-        return text if (".ts" in text or ".m4s" in text) else None
+            name = SPLIT_VIDEO_PLAYLIST if job.fmt == FMP4_SPLIT else "index.m3u8"
+        text = self._job_text(job, name)
+        return text if text and (".ts" in text or ".m4s" in text) else None
+
+    def entry_playlist(self, cid: str) -> str | None:
+        """What a client opens: the media playlist, or for split jobs the master playlist (index.m3u8)."""
+        with self._lock:
+            job = self._jobs.get(cid)
+            if not job:
+                return None
+            if job.fmt != FMP4_SPLIT:
+                return self.read_playlist(cid)
+            if self.read_playlist(cid) is None:
+                return None
+        text = self._job_text(job, "index.m3u8")
+        return text if text and "#EXT-X-STREAM-INF" in text else None
 
     def log_tail(self, cid: str, n: int = 400) -> str:
         job = self._jobs.get(cid)
@@ -358,8 +400,8 @@ class TranscodeManager:
             job = self._jobs.get(cid)
             if not job:
                 return None
-            if name == "index.m3u8" and job.playlist is not None:
-                return job.playlist.encode("utf-8")
+            if name in job.playlists:
+                return job.playlists[name].encode("utf-8")
             data = job.segments.get(name)
             if data is not None:
                 return data

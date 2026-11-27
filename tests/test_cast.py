@@ -15,6 +15,8 @@ class FakeMC:
 
     def launch(self, callback_function=None):
         self.events.append("launch")
+        if callback_function:
+            callback_function(True, None)
 
     def play_media(self, url, ctype, **kw):
         if self.fail:
@@ -23,7 +25,7 @@ class FakeMC:
         self.calls.append((url, ctype, kw))
 
     def block_until_active(self, timeout=None):
-        pass
+        self.events.append("block")
 
 
 class FakeRC:
@@ -80,7 +82,26 @@ def test_play_launches_default_receiver_before_loading():
     cc = FakeCC()
     ctrl, _ = make([cc])
     ctrl.play("u", "t", "application/x-mpegURL")
-    assert cc.media_controller.events == ["launch", "play"]
+    assert cc.media_controller.events[:2] == ["launch", "play"]
+
+
+def test_play_waits_for_launch_callback_not_for_media_session():
+    # block_until_active before the LOAD waits for a media session that cannot exist yet: always the full timeout.
+    import time as _t
+
+    class SlowSessionMC(FakeMC):
+        def block_until_active(self, timeout=None):
+            if "play" not in self.events:
+                _t.sleep(timeout or 0)
+            super().block_until_active(timeout)
+
+    cc = FakeCC()
+    cc.media_controller = SlowSessionMC()
+    ctrl, _ = make([cc])
+    t0 = _t.monotonic()
+    ctrl.play("u", "t", "application/x-mpegURL")
+    assert _t.monotonic() - t0 < 1.0
+    assert cc.media_controller.events[:2] == ["launch", "play"]
 
 
 def test_play_retries_once_with_fresh_connection():

@@ -13,7 +13,7 @@ from app import logsetup, upscale
 from app.core import Core
 from app.playlist import Channel
 from app.proxy import HLS_TYPE, is_local_target, proxy_response
-from app.transcode import rewrite_tx_playlist
+from app.transcode import FMP4_SPLIT, rewrite_tx_playlist
 
 log = logging.getLogger("reat-tv")
 SAFE_NAME = re.compile(r"^[\w.\-]+$")
@@ -24,6 +24,17 @@ NO_STORE = {"Cache-Control": "no-store"}
 def build(c: Core) -> APIRouter:
     router = APIRouter()
     planner, transcoder, book = c.planner, c.transcoder, c.book
+
+    def has_audio(ch: Channel, spec) -> bool:
+        """Split A/V needs an audio track (ffmpeg's var_stream_map fails without one). The pipeline always
+        delivers audio (mixer); otherwise trust a probed stream info (it has the video codec), and assume audio
+        while nothing is known yet (the info may hold only the stability grading)."""
+        if spec is not None and spec.pipe:
+            return True
+        if spec is not None and spec.ai:
+            return False        # (the "high quality" tier, sr.launch, writes plain HLS and knows no split)
+        info = c.store.info_for(ch.id) or {}
+        return bool(info.get("ac")) or not info.get("vc")
 
     async def serve_transcoded(ch: Channel, encoder: str | None, spec=None, profile: str = "", fmt: str = "mpegts",
                                min_segments: int = 1) -> Response:
@@ -37,7 +48,9 @@ def build(c: Core) -> APIRouter:
         while True:
             text = transcoder.read_playlist(key)
             if text and text.count("#EXTINF:") >= min_segments:
-                return Response(rewrite_tx_playlist(text, key), media_type=HLS_TYPE, headers=NO_STORE)
+                entry = transcoder.entry_playlist(key) if fmt == FMP4_SPLIT else text   # (split: the master playlist)
+                if entry:
+                    return Response(rewrite_tx_playlist(entry, key), media_type=HLS_TYPE, headers=NO_STORE)
             if not transcoder.is_alive(key):
                 raise HTTPException(502, "ffmpeg beendet: " + transcoder.log_tail(key))
             if loop.time() > deadline:
@@ -59,11 +72,13 @@ def build(c: Core) -> APIRouter:
             target == "box" or (p.encodes and (planner.slate_mode() == "off" or (spec is not None and spec.pipe)))
         )
         fmt = "fmp4" if use_fmp4 else "mpegts"
-        if fmt != "fmp4" and planner.slate_mode() != "off" and not (spec is not None and spec.pipe):   # ("always": only for channels outside the pipeline)
+        if use_fmp4 and has_audio(ch, spec):
+            fmt = FMP4_SPLIT    # audio and video as separate renditions (Cast receiver stalls on muxed fMP4)
+        if not use_fmp4 and planner.slate_mode() != "off" and not (spec is not None and spec.pipe):   # ("always": only for channels outside the pipeline)
             text = await c.relays.playlist(ch, p, spec, pb)
             if text is not None:
                 return Response(text, media_type=HLS_TYPE, headers=NO_STORE)
-        if not p.encodes and fmt != "fmp4":
+        if not p.encodes and not use_fmp4:
             return await proxy_response(c.client, ch.url, ch)
         min_seg = 3 if target == "box" else 1
         try:
@@ -77,6 +92,8 @@ def build(c: Core) -> APIRouter:
         if spec.pipe:
             planner.pipe_bad[ch.id] = time.monotonic() # ditto: continue without the pipeline (prebuffer path)
         p, spec, pb = await planner.plan_for(ch, target, sh)
+        if fmt == FMP4_SPLIT and not has_audio(ch, spec):
+            fmt = "fmp4"        # (without the pipeline the audio is no longer guaranteed)
         return await serve_transcoded(ch, pb["encoder"], spec, upscale.profile_of(p, spec), fmt=fmt, min_segments=min_seg)
 
     @router.get("/relay/{key}/{seq}.ts")
@@ -104,7 +121,10 @@ def build(c: Core) -> APIRouter:
         if data is not None:
             transcoder.touch(cid)
             book.pin(book.lookup(cid[:12]))  # cid is the job key: channel id, possibly with a profile
-            media = "video/mp4" if name.endswith((".mp4", ".m4s")) else HLS_TYPE if name.endswith(".m3u8") else "video/mp2t"
+            if name.endswith(".m3u8"):   # media playlists of a split job: live start and absolute addresses too
+                text = rewrite_tx_playlist(data.decode("utf-8", errors="replace"), cid)
+                return Response(text, media_type=HLS_TYPE, headers=NO_STORE)
+            media = "video/mp4" if name.endswith((".mp4", ".m4s")) else "video/mp2t"
             return Response(data, media_type=media, headers=NO_STORE)
         path = transcoder.file_path(cid, name)
         if path is None:

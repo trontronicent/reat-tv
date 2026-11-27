@@ -118,3 +118,26 @@ def test_cast_profiles_and_xiaomi_auto_detection(env):
     m3u8 = '#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:2.0,\nseg00000.m4s\n'
     rewritten = rewrite_tx_playlist(m3u8, "abc-fmp4")
     assert 'URI="/tx/abc-fmp4/init.mp4"' in rewritten and "/tx/abc-fmp4/seg00000.m4s" in rewritten
+
+
+def test_box_with_fmp4_gets_split_audio_video_master_playlist(env):
+    # Muxed fMP4 lands in one MSE SourceBuffer on the Cast receiver ('sequence' mode): gaps, a seek every ~3 s.
+    env.client.post("/api/cast/profile", json={"mode": "fmp4"})
+    env.tx.playlist = "#EXTM3U\n" + "".join(f"#EXTINF:2,\nseg0_{i:05d}.m4s\n" for i in range(3))
+    env.tx.master = ('#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="group_aud",NAME="a",URI="media1.m3u8"\n'
+                     '#EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO="group_aud"\nmedia0.m3u8\n')
+    r = env.client.get(f"/stream/{ZDF}.m3u8?t=box")
+    assert r.status_code == 200, r.text
+    assert env.tx.fmts[-1] == "fmp4split"
+    assert "#EXT-X-STREAM-INF" in r.text and 'URI="/tx/' in r.text and "/media0.m3u8" in r.text
+
+
+def test_split_falls_back_to_muxed_fmp4_for_channels_known_without_audio(env):
+    env.client.post("/api/cast/profile", json={"mode": "fmp4"})
+    env.tx.playlist = "#EXTM3U\n" + "".join(f"#EXTINF:2,\nseg{i:05d}.m4s\n" for i in range(3))
+    env.store._info[ZDF] = {"vc": "H.264", "stab": {"cat": "top"}}          # probed: video only
+    assert env.client.get(f"/stream/{ZDF}.m3u8?t=box").status_code == 200
+    assert env.tx.fmts[-1] == "fmp4"
+    env.store._info[ZDF] = {"stab": {"cat": "top"}}                         # only the stability grading: assume audio
+    env.client.get(f"/stream/{ZDF}.m3u8?t=box")
+    assert env.tx.fmts[-1] == "fmp4split"

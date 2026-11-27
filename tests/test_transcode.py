@@ -218,3 +218,62 @@ def test_in_memory_sink_receives_put_and_evicts_old_segments(tmp_path):
         assert m.read_file(CID, "seg00099.ts") is None
     finally:
         m.stop_all()
+
+
+# ---- fMP4 with audio and video as separate renditions (Cast receiver)
+
+def test_split_hls_args_write_master_and_one_playlist_per_track():
+    from app.transcode import FMP4_SPLIT, hls_args
+    args = hls_args("http://127.0.0.1:1/k/1", fmt=FMP4_SPLIT)
+    assert args[args.index("-var_stream_map") + 1] == "v:0,agroup:aud a:0,agroup:aud,default:yes"
+    assert args[args.index("-master_pl_name") + 1] == "index.m3u8"
+    assert args[args.index("-hls_segment_type") + 1] == "fmp4" and "PUT" in args
+    assert args[args.index("-hls_segment_filename") + 1] == "http://127.0.0.1:1/k/1/seg%v_%05d.m4s"
+    assert args[-1] == "http://127.0.0.1:1/k/1/media%v.m3u8"     # flat names: the sink only knows key/gen/name
+
+
+def test_split_master_playlist_gets_absolute_addresses_for_both_tracks():
+    master = ('#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="group_aud",NAME="audio_1",DEFAULT=YES,'
+              'CHANNELS="2",URI="media1.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS="avc1.4d4020,mp4a.40.2",'
+              'AUDIO="group_aud"\nmedia0.m3u8\n')
+    out = rewrite_tx_playlist(master, "k-p")
+    assert 'URI="/tx/k-p/media1.m3u8"' in out and "\n/tx/k-p/media0.m3u8\n" in out
+    assert "#EXT-X-START" not in out                       # (belongs into the media playlists)
+    media = '#EXTM3U\n#EXT-X-MAP:URI="init_1.mp4"\n#EXTINF:2.0,\nseg1_00000.m4s\n'
+    out = rewrite_tx_playlist(media, "k-p")
+    assert 'URI="/tx/k-p/init_1.mp4"' in out and "/tx/k-p/seg1_00000.m4s" in out and "#EXT-X-START" in out
+
+
+def test_split_job_counts_video_segments_and_serves_the_master(tmp_path):
+    import urllib.request
+
+    from app.transcode import FMP4_SPLIT
+    m, procs, _ = make(tmp_path)
+    m.ensure(CH, "cpu", fmt=FMP4_SPLIT)
+    try:
+        base = procs[0].cmd[-1].rsplit("/", 1)[0]
+
+        def put(name, data):
+            req = urllib.request.Request(f"{base}/{name}", data=data, method="PUT")
+            with urllib.request.urlopen(req, timeout=2) as r:
+                assert r.status == 200
+
+        put("init_0.mp4", b"i0")
+        put("init_1.mp4", b"i1")
+        assert m.read_playlist(CID) is None and m.entry_playlist(CID) is None
+        for i in range(25):
+            put(f"seg0_{i:05d}.m4s", b"v")
+            put(f"seg1_{i:05d}.m4s", b"a")
+        put("media0.m3u8", b'#EXTM3U\n#EXT-X-MAP:URI="init_0.mp4"\n#EXTINF:2,\nseg0_00024.m4s\n')
+        put("media1.m3u8", b'#EXTM3U\n#EXT-X-MAP:URI="init_1.mp4"\n#EXTINF:2,\nseg1_00024.m4s\n')
+        assert "seg0_00024.m4s" in m.read_playlist(CID)         # progress = the video playlist
+        assert m.entry_playlist(CID) is None                     # master not written yet
+        put("index.m3u8", b'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO="group_aud"\nmedia0.m3u8\n')
+        assert "#EXT-X-STREAM-INF" in m.entry_playlist(CID)
+        assert m.read_file(CID, "media1.m3u8").startswith(b"#EXTM3U")
+        # both init segments survive the eviction, which keeps twice as many segments (two tracks)
+        assert m.read_file(CID, "init_0.mp4") == b"i0" and m.read_file(CID, "init_1.mp4") == b"i1"
+        assert m.read_file(CID, "seg0_00024.m4s") == b"v" and m.read_file(CID, "seg1_00024.m4s") == b"a"
+        assert m.read_file(CID, "seg0_00000.m4s") is None
+    finally:
+        m.stop_all()

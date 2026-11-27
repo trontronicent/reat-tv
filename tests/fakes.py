@@ -61,12 +61,16 @@ class FakeTranscoder:
         self.alive = True
         self.playlist = "#EXTM3U\n#EXTINF:2,\nseg00000.ts\n"
 
-    def ensure(self, channel, encoder, spec=None, profile=""):
+    def ensure(self, channel, encoder, spec=None, profile="", fmt="mpegts"):
         self.started.append((channel.id, encoder))
+        self.fmts = [*getattr(self, "fmts", []), fmt]
         self.specs.append((profile, spec))
 
     def read_playlist(self, cid):
         return self.playlist
+
+    def entry_playlist(self, cid):
+        return getattr(self, "master", None) or self.playlist
 
     def is_alive(self, cid):
         return self.alive
