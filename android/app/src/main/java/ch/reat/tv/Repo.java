@@ -64,6 +64,15 @@ public final class Repo {
     }
 
     /** Where a recording was left (ms), to continue there. */
+    /** Size of the PC screen on the TV in percent: below 100 keeps the edges out of the TV's overscan. */
+    public static int screenScale(Context ctx) {
+        return prefs(ctx).getInt("screen_scale", 95);
+    }
+
+    public static void saveScreenScale(Context ctx, int percent) {
+        prefs(ctx).edit().putInt("screen_scale", percent).apply();
+    }
+
     public static long resume(Context ctx, String recId) {
         return prefs(ctx).getLong("vod_" + recId, 0);
     }

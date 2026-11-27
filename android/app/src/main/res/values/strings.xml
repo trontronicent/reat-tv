@@ -36,6 +36,11 @@
     <string name="hint_player">▲▼ switch channel · OK info · Back list</string>
     <string name="tab_guide">Guide</string>
     <string name="tab_rec">Recordings</string>
+    <string name="tab_screen">PC screen</string>
+    <string name="screen_off">The PC screen is not shared.\nStart the screen helper on the PC.</string>
+    <string name="screen_scale">Picture size %1$d %%  (Up / Down)</string>
+    <string name="screen_busy">The PC screen is already shown on another device.</string>
+    <string name="screen_reconnecting">Connection to the PC lost. Retrying in %1$d s …</string>
     <string name="guide_title">TV guide</string>
     <string name="guide_nodata">no guide data</string>
     <string name="guide_loading">Loading guide…</string>

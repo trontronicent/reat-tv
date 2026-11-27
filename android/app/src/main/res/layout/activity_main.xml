@@ -87,6 +87,11 @@
                     android:text="@string/tab_rec" />
 
                 <TextView
+                    android:id="@+id/tab_screen"
+                    style="@style/TabButton"
+                    android:text="@string/tab_screen" />
+
+                <TextView
                     android:id="@+id/btn_server"
                     style="@style/TabButton"
                     android:text="@string/server" />

@@ -28,6 +28,13 @@ If none of these answers, the app asks for the IP address and port. You can open
 
 The `t=box` parameter gives this device the box's quality and format. With the fMP4 profile, that is a master playlist with separate audio and video tracks. The first request can take a while, because the server holds it until 3 segments exist. For that reason the player's read timeout is 45 s.
 
+## PC screen
+The **PC screen** tab shows the PC's desktop and the sound it plays (`GET /screen.ts`, an endless MPEG-TS stream, about 1 s behind). It is meant for people watching along, not for gaming.
+- **Opt-in:** the server runs in Windows session 0, where neither the desktop nor the audio is visible. A helper in the user's session (`screen-helper.ps1`, `app/screenhelper.py`, `127.0.0.1:8202`) does the capture, and the server relays it. Without the helper the app shows "not shared" and checks again every 10 s.
+- **Capture:** ddagrab plus WASAPI loopback of the default output device, padded with silence while nothing plays. Scaled to 1080p60 and encoded with x264, leaving the GPU to games (`REATTV_SCREEN_ENCODER=nvenc` switches to NVENC). One viewer at a time; ffmpeg ends when the viewer leaves.
+- **Player:** buffer 1–3 s, start after 0.5 s. Above 1.6 s buffered it plays at 1.06× until it is back under 0.9 s, so Wi-Fi hiccups don't add up to a growing delay.
+- **Up/Down** make the picture smaller or larger (80–100 %, default 95 %, remembered) against the TV's overscan.
+
 ## When the server restarts
 The app keeps trying for 5 minutes (after 2, 3, 5, 5 s, then every 10 s) instead of giving up:
 - **Live:** it starts the channel again from `/stream/{id}.m3u8`. Re-preparing is not enough, because the media playlists of the old session answer 404 after a restart. After the 5 minutes, OK tries again.

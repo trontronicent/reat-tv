@@ -35,6 +35,11 @@
     <string name="hint_player">▲▼ Sender wechseln · OK Info · Zurück Liste</string>
     <string name="tab_guide">Programm</string>
     <string name="tab_rec">Aufnahmen</string>
+    <string name="tab_screen">PC-Bildschirm</string>
+    <string name="screen_off">Der PC-Bildschirm ist nicht freigegeben.\nStarte am PC den Bildschirm-Helfer.</string>
+    <string name="screen_scale">Bildgröße %1$d %%  (Hoch / Runter)</string>
+    <string name="screen_busy">Der PC-Bildschirm wird schon auf einem anderen Gerät gezeigt.</string>
+    <string name="screen_reconnecting">Verbindung zum PC unterbrochen. Neuer Versuch in %1$d s …</string>
     <string name="guide_title">Programmführer</string>
     <string name="guide_nodata">keine Programmdaten</string>
     <string name="guide_loading">Programm wird geladen…</string>

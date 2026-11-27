@@ -77,6 +77,9 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
         tabAll = findViewById(R.id.tab_all);
         tabGuide = findViewById(R.id.tab_guide);
         tabRec = findViewById(R.id.tab_rec);
+        findViewById(R.id.tab_screen).setOnClickListener(v -> {
+            if (Repo.base != null) startActivity(new Intent(this, ScreenActivity.class));
+        });
         btnServer = findViewById(R.id.btn_server);
         content = findViewById(R.id.content);
         header = findViewById(R.id.header);
