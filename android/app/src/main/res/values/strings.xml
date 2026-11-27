@@ -30,7 +30,9 @@
     <string name="dlg_bad">No Reat TV at %1$s</string>
     <string name="starting">Starting %1$s …</string>
     <string name="play_error">Playback error: %1$s</string>
-    <string name="retrying">Retrying…</string>
+    <string name="reconnecting">Connection to Reat TV lost (%1$s)\nRetry %2$d in %3$d s · trying for another %4$d min</string>
+    <string name="press_ok_retry">Press OK to try again.</string>
+    <string name="load_retrying">Reat TV is not answering (%1$s). Retrying in %2$d s …</string>
     <string name="hint_player">▲▼ switch channel · OK info · Back list</string>
     <string name="tab_guide">Guide</string>
     <string name="tab_rec">Recordings</string>

@@ -29,7 +29,9 @@
     <string name="dlg_bad">Kein Reat TV unter %1$s</string>
     <string name="starting">Starte %1$s …</string>
     <string name="play_error">Wiedergabefehler: %1$s</string>
-    <string name="retrying">Neuer Versuch …</string>
+    <string name="reconnecting">Verbindung zu Reat TV unterbrochen (%1$s)\nVersuch %2$d in %3$d s · noch %4$d min</string>
+    <string name="press_ok_retry">OK drücken für einen neuen Versuch.</string>
+    <string name="load_retrying">Reat TV antwortet nicht (%1$s). Neuer Versuch in %2$d s …</string>
     <string name="hint_player">▲▼ Sender wechseln · OK Info · Zurück Liste</string>
     <string name="tab_guide">Programm</string>
     <string name="tab_rec">Aufnahmen</string>

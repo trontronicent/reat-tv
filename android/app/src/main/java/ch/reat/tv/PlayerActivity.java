@@ -51,7 +51,6 @@ public class PlayerActivity extends Activity {
     private static final String TAG = "ReatTV";
     private static final long ZAP_DELAY_MS = 700;
     private static final long INFO_MS = 5000;
-    private static final int MAX_RETRIES = 6;
     /**
      * Buffer before playback starts. The server answers the first playlist only once 3 segments (6 s) exist and
      * starts the player 6 s behind live (#EXT-X-START), so up to 6 s are downloadable at once: waiting for 4.5 s
@@ -71,7 +70,9 @@ public class PlayerActivity extends Activity {
 
     private int index;          // playing
     private int pendingIndex;   // shown in the info bar while zapping
-    private int retries;
+    /** Server gone (restart, Wi-Fi): retry for Reconnect.WINDOW_MS, then wait for OK. */
+    private final Reconnect reconnect = new Reconnect();
+    private boolean gaveUp;
 
     // ---- stats of the current channel
     private String statCh = "";
@@ -84,6 +85,7 @@ public class PlayerActivity extends Activity {
     private boolean lastSteady;
     private long lastRendered;
 
+    private final Runnable retry = this::restart;
     private final Runnable hideInfo = () -> infoBar.setVisibility(View.GONE);
     private final Runnable doZap = () -> {
         if (pendingIndex != index) play(pendingIndex);
@@ -205,7 +207,9 @@ public class PlayerActivity extends Activity {
         i = ((i % list.size()) + list.size()) % list.size();
         summary("zap");
         index = pendingIndex = i;
-        retries = 0;
+        reconnect.reset();
+        gaveUp = false;
+        main.removeCallbacks(retry);
         Api.Channel c = list.get(i);
         resetStats(c);
         Repo.saveLastChannel(this, c.id);
@@ -214,8 +218,7 @@ public class PlayerActivity extends Activity {
         message.setVisibility(View.GONE);
         spinner.setVisibility(View.VISIBLE);
         showInfo(i);
-        MediaItem item = new MediaItem.Builder().setUri(Uri.parse(url)).setMimeType(MimeTypes.APPLICATION_M3U8).build();
-        player.setMediaItem(item);
+        player.setMediaItem(item(url));
         player.prepare();
         player.play();
     }
@@ -230,21 +233,40 @@ public class PlayerActivity extends Activity {
             player.prepare();
             return;
         }
-        if (retries < MAX_RETRIES) {
-            retries++;
-            message.setText(getString(R.string.play_error, shortMsg(error)) + "\n" + getString(R.string.retrying));
+        long delay = reconnect.next();
+        main.removeCallbacks(retry);
+        if (delay >= 0) {
+            spinner.setVisibility(View.VISIBLE);
+            message.setText(getString(R.string.reconnecting, shortMsg(error), reconnect.attempt(), delay / 1000,
+                    reconnect.secondsLeft() / 60 + 1));
             message.setVisibility(View.VISIBLE);
-            main.postDelayed(() -> {
-                if (player != null) {
-                    player.prepare();
-                    player.play();
-                }
-            }, 3000);
+            main.postDelayed(retry, delay);
         } else {
+            gaveUp = true;
+            Log.w(TAG, "RECONNECT gave up ch=" + (c != null ? c.id : "?") + " after " + reconnect.attempt() + " attempts");
             spinner.setVisibility(View.GONE);
-            message.setText(getString(R.string.play_error, shortMsg(error)));
+            message.setText(getString(R.string.play_error, shortMsg(error)) + "\n" + getString(R.string.press_ok_retry));
             message.setVisibility(View.VISIBLE);
         }
+    }
+
+    /**
+     * Starts the channel again from its master playlist. Re-preparing the old item is not enough after a server
+     * restart: the media playlists of the old session (/tx/{id}/media*.m3u8) are gone (404) until a new
+     * /stream/{id}.m3u8 request starts the channel again.
+     */
+    private void restart() {
+        Api.Channel c = current();
+        if (player == null || c == null || Repo.base == null) return;
+        Log.i(TAG, "RECONNECT ch=" + c.id + " attempt=" + reconnect.attempt());
+        spinner.setVisibility(View.VISIBLE);
+        player.setMediaItem(item(Api.streamUrl(Repo.base, c.id)));
+        player.prepare();
+        player.play();
+    }
+
+    private static MediaItem item(String url) {
+        return new MediaItem.Builder().setUri(Uri.parse(url)).setMimeType(MimeTypes.APPLICATION_M3U8).build();
     }
 
     private static String shortMsg(PlaybackException e) {
@@ -326,6 +348,15 @@ public class PlayerActivity extends Activity {
             case KeyEvent.KEYCODE_DPAD_CENTER:
             case KeyEvent.KEYCODE_ENTER:
             case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                if (gaveUp) {                       // the retry window is over: OK tries again
+                    gaveUp = false;
+                    reconnect.reset();
+                    message.setVisibility(View.GONE);
+                    restart();
+                    return true;
+                }
+                toggleInfo();
+                return true;
             case KeyEvent.KEYCODE_INFO:
             case KeyEvent.KEYCODE_DPAD_LEFT:
             case KeyEvent.KEYCODE_DPAD_RIGHT:
@@ -462,7 +493,8 @@ public class PlayerActivity extends Activity {
                 }
                 if (!wasReady) Log.i(TAG, "READY ch=" + statCh + " after " + (now - startWall) + "ms");
                 wasReady = true;
-                retries = 0;
+                reconnect.reset();
+                gaveUp = false;
                 spinner.setVisibility(View.GONE);
                 message.setVisibility(View.GONE);
             }

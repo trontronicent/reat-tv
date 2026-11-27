@@ -28,6 +28,14 @@ If none of these answers, the app asks for the IP address and port. You can open
 
 The `t=box` parameter gives this device the box's quality and format. With the fMP4 profile, that is a master playlist with separate audio and video tracks. The first request can take a while, because the server holds it until 3 segments exist. For that reason the player's read timeout is 45 s.
 
+## When the server restarts
+The app keeps trying for 5 minutes (after 2, 3, 5, 5 s, then every 10 s) instead of giving up:
+- **Live:** it starts the channel again from `/stream/{id}.m3u8`. Re-preparing is not enough, because the media playlists of the old session answer 404 after a restart. After the 5 minutes, OK tries again.
+- **Recordings:** it prepares again at the same position.
+- **Channel list:** if the last server is not found or the channels fail to load, it searches and loads again before it shows the server dialog.
+
+The server must not take the box over when it starts. Its Cast status check therefore asks for the media status only when the running app supports it, so pychromecast no longer launches the Default Media Receiver over the app.
+
 Those 3 segments (6 s) are already there when playback starts, so the player buffers 4.5 s before it starts instead of ExoPlayer's 2.5 s. That costs only the download time, and an encoder that is still slower than real time right after a cold start no longer runs the buffer dry.
 
 ## Controls

@@ -45,6 +45,10 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
     private int epgToken;
     private Runnable pendingGuide;
     private boolean loaded;
+    /** Server not answering (restart, Wi-Fi): search / load again for Reconnect.WINDOW_MS before giving up. */
+    private final Reconnect reconnect = new Reconnect();
+    private final Runnable retryDiscover = this::discover;
+    private final Runnable retryLoad = this::load;
 
     private final Runnable tick = new Runnable() {
         @Override
@@ -168,6 +172,8 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        main.removeCallbacks(retryDiscover);
+        main.removeCallbacks(retryLoad);
         io.shutdownNow();
         epgIo.shutdownNow();
     }
@@ -175,6 +181,7 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
     // ---- discovery & loading
 
     private void discover() {
+        main.removeCallbacks(retryDiscover);
         showMessage(getString(R.string.searching));
         io.execute(() -> {
             // debug builds only: `adb shell am start -n ch.reat.tv/.MainActivity --ez scan_only true` tests the subnet scan
@@ -182,9 +189,16 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
                     && getIntent().getBooleanExtra("scan_only", false);
             String found = Discovery.find(this, scanOnly, text -> main.post(() -> status.setText(text)));
             main.post(() -> {
+                long delay;
+                String saved = Repo.savedBase(this);
                 if (found != null) {
                     connect(found);
+                } else if (saved != null && (delay = reconnect.next()) >= 0) {
+                    // it worked before, so it is most likely restarting: keep looking instead of asking at once
+                    showMessage(getString(R.string.load_retrying, saved.replace("http://", ""), delay / 1000));
+                    main.postDelayed(retryDiscover, delay);
                 } else {
+                    reconnect.reset();
                     status.setText(R.string.not_found);
                     showServerDialog(getString(R.string.not_found));
                 }
@@ -193,6 +207,9 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
     }
 
     private void connect(String base) {
+        main.removeCallbacks(retryDiscover);
+        main.removeCallbacks(retryLoad);
+        reconnect.reset();
         Repo.base = base;
         Repo.saveBase(this, base);
         status.setText(getString(R.string.connected, base.replace("http://", "")));
@@ -215,6 +232,7 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
                 }
                 Map<String, Api.NowNext> fnow = now;
                 main.post(() -> {
+                    reconnect.reset();
                     Repo.setChannels(chans);
                     Repo.now = fnow;
                     loaded = true;
@@ -228,7 +246,14 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
             } catch (Exception e) {
                 Log.w(TAG, "load failed: " + e);
                 main.post(() -> {
-                    showMessage(getString(R.string.load_failed, String.valueOf(e.getMessage())));
+                    long delay = reconnect.next();
+                    if (delay >= 0) {
+                        showMessage(getString(R.string.load_retrying, String.valueOf(e.getMessage()), delay / 1000));
+                        main.postDelayed(retryLoad, delay);
+                    } else {
+                        reconnect.reset();
+                        showMessage(getString(R.string.load_failed, String.valueOf(e.getMessage())));
+                    }
                     btnServer.requestFocus();
                 });
             }

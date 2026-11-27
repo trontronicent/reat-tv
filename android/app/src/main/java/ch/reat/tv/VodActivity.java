@@ -30,6 +30,15 @@ public class VodActivity extends Activity {
     private PlayerView view;
     private TextView message;
     private String id;
+    private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Reconnect reconnect = new Reconnect();
+    private boolean gaveUp;
+    private final Runnable retry = () -> {
+        if (player != null) {
+            Log.i(TAG, "VOD reconnect attempt=" + reconnect.attempt());
+            player.prepare();
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -63,13 +72,28 @@ public class VodActivity extends Activity {
             @Override
             public void onPlayerError(@NonNull PlaybackException error) {
                 Log.w(TAG, "VOD error " + error.getErrorCodeName() + ": " + error.getMessage());
-                message.setText(getString(R.string.play_error, error.getErrorCodeName()));
+                // server restart or Wi-Fi drop: prepare() again keeps the position, so it continues where it broke
+                long delay = reconnect.next();
+                main.removeCallbacks(retry);
+                if (delay >= 0) {
+                    message.setText(getString(R.string.reconnecting, error.getErrorCodeName(), reconnect.attempt(),
+                            delay / 1000, reconnect.secondsLeft() / 60 + 1));
+                    main.postDelayed(retry, delay);
+                } else {
+                    gaveUp = true;
+                    message.setText(getString(R.string.play_error, error.getErrorCodeName()) + "\n"
+                            + getString(R.string.press_ok_retry));
+                }
                 message.setVisibility(View.VISIBLE);
             }
 
             @Override
             public void onPlaybackStateChanged(int state) {
-                if (state == Player.STATE_READY) message.setVisibility(View.GONE);
+                if (state == Player.STATE_READY) {
+                    message.setVisibility(View.GONE);
+                    reconnect.reset();
+                    gaveUp = false;
+                }
                 if (state == Player.STATE_ENDED) Repo.saveResume(VodActivity.this, id, 0);
             }
         });
@@ -84,6 +108,9 @@ public class VodActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
+        main.removeCallbacks(retry);
+        reconnect.reset();
+        gaveUp = false;
         if (player != null) {
             long pos = player.getCurrentPosition(), dur = player.getDuration();
             boolean nearEnd = dur > 0 && dur - pos < 60_000;
@@ -114,6 +141,13 @@ public class VodActivity extends Activity {
             case KeyEvent.KEYCODE_ENTER:
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
             case KeyEvent.KEYCODE_SPACE:
+                if (gaveUp) {                       // the retry window is over: OK tries again
+                    gaveUp = false;
+                    reconnect.reset();
+                    message.setVisibility(View.GONE);
+                    retry.run();
+                    return true;
+                }
                 player.setPlayWhenReady(!player.getPlayWhenReady());
                 view.showController();
                 return true;
