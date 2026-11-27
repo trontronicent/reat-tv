@@ -26,6 +26,18 @@ def test_build_cmd_maps_first_streams_for_hls_sources():
     assert ["-map", "0:v:0?", "-map", "0:a:0?"] == [x for i, x in enumerate(cmd) if cmd[i - 1] == "-map" or x == "-map"]
 
 
+def test_build_cmd_maps_the_given_best_level_without_a_spec():
+    # Fallback nach gescheiterter Pipeline: ohne Spec, aber die beste Stufe ist bekannt (nicht 0:v:0 = die kleinste)
+    cmd = build_cmd("ffmpeg", CH, "cpu", Path("out"), video_index=4)
+    assert cmd[cmd.index("-map") + 1] == "0:v:4"
+
+
+def test_build_cmd_prefers_the_level_of_the_spec():
+    spec = SimpleNamespace(video_index=2, codec="h264", vf="scale=1", kbit=8000)
+    cmd = build_cmd("ffmpeg", CH, "cpu", Path("out"), spec, video_index=4)
+    assert cmd[cmd.index("-map") + 1] == "0:v:2"
+
+
 def test_build_cmd_lets_ffmpeg_pick_the_best_dash_variant():
     # in DASH ist 0:v:0 die kleinste Stufe: ohne -map wählt ffmpeg selbst die beste (und lädt nur diese)
     ch = Channel(id=CID, name="vox", url="https://cdn.example/live/vox/browser-dash/vox.mpd?x=1")

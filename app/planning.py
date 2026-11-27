@@ -84,6 +84,13 @@ class Planner:
             return {}
         return {"height": v.height, "width": v.width, "fps": v.fps, "vindex": v.index, "dar": v.width / v.height if v.width else None}
 
+    def cached_video_index(self, ch: Channel) -> int | None:
+        """Best level of the source's master playlist, if it is known already (never queries the source)."""
+        hit = self.sources.get(ch.id)
+        if hit and hit[1] == ch.url and time.monotonic() - hit[0] < SOURCE_TTL:
+            return hit[2].get("vindex")
+        return None
+
     async def source_info(self, ch: Channel, need_dar: bool = False) -> dict:
         hit = self.sources.get(ch.id)
         if hit and hit[1] == ch.url and time.monotonic() - hit[0] < SOURCE_TTL and (not need_dar or hit[2].get("dar")):

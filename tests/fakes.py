@@ -61,9 +61,10 @@ class FakeTranscoder:
         self.alive = True
         self.playlist = "#EXTM3U\n#EXTINF:2,\nseg00000.ts\n"
 
-    def ensure(self, channel, encoder, spec=None, profile="", fmt="mpegts"):
+    def ensure(self, channel, encoder, spec=None, profile="", fmt="mpegts", video_index=None):
         self.started.append((channel.id, encoder))
         self.fmts = [*getattr(self, "fmts", []), fmt]
+        self.video_indexes = [*getattr(self, "video_indexes", []), video_index]
         self.specs.append((profile, spec))
 
     def read_playlist(self, cid):

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import socket
 import subprocess
 import sys
@@ -165,11 +166,42 @@ class Mixer:
             chunk += bytes(need - len(chunk))                   # missing audio: silence
         # Send audio before video: a raw video frame (several MB) exceeds the pipe buffer and blocks until ffmpeg
         # drains it; with libx264 (-tune zerolatency), ffmpeg waits for TCP audio after frame 0 before reading frame 1.
+        # (At 50 fps one tick of audio is less than ffmpeg's audio packet: see VideoLead.)
         self.out_audio.sendall(chunk) if hasattr(self.out_audio, "sendall") else self.out_audio.write(chunk)
         self.out_video.write(frame)
         self.out_video.flush()
         self.n += 1
         return not gone
+
+
+PCM_PACKET_SAMPLES = 1024        # ffmpeg's raw PCM demuxer (s16le input of the encoder) reads audio in packets of this size
+
+
+def video_lead(fps: float) -> int:
+    """How many frames the video runs behind the audio towards the encoder.
+
+    The encoder reads the audio in packets of 1024 samples. At 50 fps one tick carries only 960 samples: after a
+    frame, the audio up to that frame is not yet a whole packet, so libx264 (-tune zerolatency) waits for audio
+    while the mixer is stuck writing the next frame into the full pipe. Nothing moves (measured: ORF 1 and VOX at
+    720p50 on the CPU encoder, no segment in 40 s; at 25 fps a tick carries 1920 samples and it runs). Holding back
+    this many frames keeps a whole packet of audio ahead. Only the delivery is shifted: the encoder stamps video by
+    frame count and audio by sample count, so lip sync stays exact."""
+    return max(1, math.ceil(PCM_PACKET_SAMPLES * fps / RATE)) if fps > 0 else 1
+
+
+class VideoLead:
+    """Writer for the video towards the encoder that holds back the last `n` frames (see video_lead)."""
+
+    def __init__(self, out, n: int):
+        self.out, self.n, self.held = out, n, deque()
+
+    def write(self, frame: bytes) -> None:
+        self.held.append(frame)
+        while len(self.held) > self.n:
+            self.out.write(self.held.popleft())
+
+    def flush(self) -> None:
+        self.out.flush()
 
 
 def read_exact(stream, n: int) -> bytes | None:
@@ -325,7 +357,7 @@ def main() -> int:
             time.sleep(0.05)
     else:
         return 2
-    mixer = Mixer(w, h, args.fps, slate, sys.stdout.buffer, out_audio)
+    mixer = Mixer(w, h, args.fps, slate, VideoLead(sys.stdout.buffer, video_lead(args.fps)), out_audio)
 
     def audio_reader() -> None:
         while True:                                             # every restart of the decoder brings a new connection

@@ -120,6 +120,22 @@ def test_the_logo_comes_back_when_the_source_runs_dry_and_the_sound_is_dropped()
     assert m.live and frames_of(v)[-1] == frame(100)
 
 
+def test_the_video_lead_keeps_a_whole_audio_packet_ahead():
+    # ffmpeg liest s16le in Paketen zu 1024 Samples; bei 50 fps bringt ein Tick nur 960 (libx264 hing ohne Vorlauf)
+    assert mx.video_lead(25) == 1 and mx.video_lead(50) == 2 and mx.video_lead(60) == 2
+    assert all(mx.video_lead(f) * mx.RATE / f >= mx.PCM_PACKET_SAMPLES for f in (23.976, 25, 29.97, 30, 50, 59.94, 60))
+    assert mx.video_lead(0) == 1
+
+
+def test_the_lead_writer_holds_back_frames_but_keeps_their_order():
+    out = io.BytesIO()
+    w = mx.VideoLead(out, 2)
+    for n in range(5):
+        w.write(frame(n))
+        w.flush()
+    assert frames_of(out) == [frame(0), frame(1), frame(2)]
+
+
 def test_every_tick_writes_exactly_one_picture_and_the_matching_sound_without_drift():
     m, v, a = make()
     feed(m, frames=100, audio_seconds=5.0)
@@ -546,6 +562,16 @@ def test_a_failing_pipeline_falls_back_to_the_light_way_for_that_channel(full_en
     r = full_env.client.get(f"/stream/{ZDF}.m3u8?t=box")
     assert r.status_code == 200 and "/relay/" in r.text          # nicht noch einmal die Pipeline: wie im Modus "leicht"
     assert full_env.client.get(f"/api/playback/{ZDF}").json().get("forced") is None
+
+
+def test_the_fmp4_fallback_after_a_failed_pipeline_takes_the_best_level(full_env):
+    # ORF 1: Pipeline scheitert, der Ersatz lief mit -map 0:v:0 = 512x288 statt der 720p-Stufe (Index 4)
+    full_env.client.post("/api/cast/profile", json={"mode": "fmp4"})
+    full_env.sources[ZDF] = {"height": 720, "fps": 50.0, "dar": 16 / 9, "vindex": 4}
+    full_env.tx.playlist, full_env.tx.alive = None, False
+    assert full_env.client.get(f"/stream/{ZDF}.m3u8?t=box").status_code == 502
+    assert full_env.tx.specs[-1][1] is None                     # (der Ersatz lief ohne Spec)
+    assert full_env.tx.video_indexes[-1] == 4
 
 
 def test_changing_the_mode_adapts_the_playback_setting_automatically(env):

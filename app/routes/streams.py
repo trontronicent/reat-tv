@@ -41,6 +41,8 @@ def build(c: Core) -> APIRouter:
         if not encoder:
             raise HTTPException(400, "Kein Encoder verfügbar")
         kw = {"fmt": fmt} if fmt != "mpegts" else {}
+        if spec is None and (vi := planner.cached_video_index(ch)) is not None:
+            kw["video_index"] = vi      # e.g. the fallback after a failed pipeline: the best level, not the first
         await asyncio.to_thread(transcoder.ensure, ch, encoder, spec, profile, **kw)   # (starts processes, waits for ports)
         key = f"{ch.id}-{profile}" if profile else ch.id
         loop = asyncio.get_running_loop()

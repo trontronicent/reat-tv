@@ -93,7 +93,9 @@ def scale_args(spec) -> list[str]:
 
 
 def build_cmd(ffmpeg: str, channel: Channel, encoder: str, outdir: Path | str, spec=None, hls_time: int = 2,
-              fmt: str = "mpegts") -> list[str]:
+              fmt: str = "mpegts", video_index: int | None = None) -> list[str]:
+    """`video_index`: the best level of a master playlist when there is no spec (e.g. the fallback after a failed
+    pipeline); a spec brings its own."""
     codec, extra = codec_args(encoder, spec.codec if spec else "h264")
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "warning", "-nostdin",
            "-user_agent", channel.user_agent or DEFAULT_UA]
@@ -107,8 +109,9 @@ def build_cmd(ffmpeg: str, channel: Channel, encoder: str, outdir: Path | str, s
         # otherwise the first segments have no sound and hls.js never creates an audio buffer (bufferAppendError).
         audio = ["-af", "aresample=async=1:first_pts=0"]
     else:
-        # With scaling: the best level of a master playlist (0:v:0 would be the smallest, depending on the list)
-        vmap = f"0:v:{spec.video_index}" if spec and spec.video_index is not None else "0:v:0?"
+        # The best level of a master playlist (0:v:0 would be the smallest, depending on the list)
+        best = spec.video_index if spec and spec.video_index is not None else video_index
+        vmap = f"0:v:{best}" if best is not None else "0:v:0?"
         cmd += ["-map", vmap, "-map", "0:a:0?"]
     if spec:
         cmd += scale_args(spec)
@@ -293,7 +296,8 @@ class TranscodeManager:
             if job and job.gen == gen:
                 job.segments.pop(name, None)
 
-    def ensure(self, channel: Channel, encoder: str, spec=None, profile: str = "", fmt: str = "mpegts") -> None:
+    def ensure(self, channel: Channel, encoder: str, spec=None, profile: str = "", fmt: str = "mpegts",
+               video_index: int | None = None) -> None:
         key = job_key(channel.id, profile)
         with self._lock:
             job = self._jobs.get(key)
@@ -315,8 +319,10 @@ class TranscodeManager:
             if custom:
                 proc = self._ai_launch(src_ch, encoder, src_spec, target, log, fmt=fmt)
             else:
-                logger.debug("ffmpeg: %s", mask(" ".join(build_cmd(self.ffmpeg, src_ch, encoder, target, src_spec, self.hls_time, fmt))))
-                proc = self._popen(build_cmd(self.ffmpeg, src_ch, encoder, target, src_spec, self.hls_time, fmt),
+                vi = video_index if src_ch is channel else None     # (the index belongs to the channel's own source)
+                cmd = build_cmd(self.ffmpeg, src_ch, encoder, target, src_spec, self.hls_time, fmt, video_index=vi)
+                logger.debug("ffmpeg: %s", mask(" ".join(cmd)))
+                proc = self._popen(cmd,
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log,
                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             self._jobs[key] = _Job(proc, d, encoder, self._clock(), log, ai, self._clock(), gen, fmt=fmt)
