@@ -131,7 +131,14 @@ class EpgService:
         try:
             self._download(url, path)
             mapping = matcher(channels, read_channels(path))
-            return mapping, list(read_programmes(path, set(mapping.values()), lo, hi))
+            learned: list = []
+            rows = list(read_programmes(path, set(mapping.values()), lo, hi,
+                                        learn=lambda t, s, n: learned.append((t, s, n))))
+            try:
+                self.db.learn(learned, self.now())
+            except Exception as e:      # only an aid for series recordings: never fail the source over it
+                log.warning("EPG %s: learning episode numbers failed: %s", source, e)
+            return mapping, rows
         finally:
             path.unlink(missing_ok=True)
 

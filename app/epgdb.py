@@ -5,6 +5,7 @@ import threading
 from dataclasses import replace
 from pathlib import Path
 
+from app.episodes import Number, norm
 from app.xmltv import Programme
 
 SCHEMA = """
@@ -17,7 +18,17 @@ CREATE INDEX IF NOT EXISTS programme_idx ON programme(source, epg_id, start);
 CREATE TABLE IF NOT EXISTS source_status(
     source TEXT PRIMARY KEY, ok INTEGER NOT NULL, checked INTEGER NOT NULL, ok_at INTEGER NOT NULL DEFAULT 0,
     message TEXT NOT NULL DEFAULT '', channels INTEGER NOT NULL DEFAULT 0);
+-- season/episode seen in any guide file for a series title + episode title; outlives the 2-day programme window
+CREATE TABLE IF NOT EXISTS learned_episode(
+    title TEXT NOT NULL, sub_title TEXT NOT NULL, season INTEGER, episode INTEGER NOT NULL, part INTEGER,
+    seen INTEGER NOT NULL, PRIMARY KEY (title, sub_title));
 """
+# columns added after the first release: (name, type); existing databases get them via ALTER TABLE
+PROGRAMME_EXTRA = (("sub_title", "TEXT NOT NULL DEFAULT ''"), ("season", "INTEGER"), ("episode", "INTEGER"),
+                   ("part", "INTEGER"), ("repeat", "INTEGER NOT NULL DEFAULT 0"), ("icon", "TEXT NOT NULL DEFAULT ''"),
+                   ("year", "TEXT NOT NULL DEFAULT ''"))
+PROGRAMME_COLS = ("source", "epg_id", "start", "stop", "title", "desc", "category", *(c for c, _ in PROGRAMME_EXTRA))
+LEARN_KEEP = 400 * 86400      # forget learned numbers not seen for this long
 
 JOIN = "mapping m JOIN programme p ON p.source = m.source AND p.epg_id = m.epg_id"
 
@@ -50,6 +61,10 @@ class EpgDb:
         self._con = sqlite3.connect(str(self.path), check_same_thread=False, isolation_level=None)
         with self._lock:
             self._con.executescript(SCHEMA)
+            have = {r[1] for r in self._con.execute("PRAGMA table_info(programme)")}
+            for col, typ in PROGRAMME_EXTRA:
+                if col not in have:
+                    self._con.execute(f"ALTER TABLE programme ADD COLUMN {col} {typ}")
 
     def close(self) -> None:
         with self._lock:
@@ -70,8 +85,9 @@ class EpgDb:
                 c.execute("DELETE FROM programme WHERE source = ?", (source,))
                 c.executemany("INSERT OR REPLACE INTO mapping VALUES (?, ?, ?)",
                               [(cid, source, eid) for cid, eid in mapping.items()])
-                c.executemany("INSERT INTO programme VALUES (?, ?, ?, ?, ?, ?, ?)",
-                              [(source, p.epg_id, p.start, p.stop, p.title, p.desc, p.category) for p in rows])
+                c.executemany(f"INSERT INTO programme({','.join(PROGRAMME_COLS)}) VALUES ({','.join('?' * len(PROGRAMME_COLS))})",
+                              [(source, p.epg_id, p.start, p.stop, p.title, p.desc, p.category, p.sub_title,
+                                p.season, p.episode, p.part, int(p.repeat), p.icon, p.year) for p in rows])
                 c.execute("COMMIT")
             except Exception:
                 c.execute("ROLLBACK")
@@ -127,9 +143,30 @@ class EpgDb:
 
     def channel_programmes(self, cid: str, lo: int, hi: int) -> list[dict]:
         rows = self._rows(
-            f"SELECT p.start, p.stop, p.title, p.desc, p.category FROM {JOIN} "
+            f"SELECT p.start, p.stop, p.title, p.desc, p.category, p.sub_title, p.season, p.episode, p.part, "
+            f"p.repeat, p.icon, p.year FROM {JOIN} "
             "WHERE m.channel_id = ? AND p.stop > ? AND p.start < ? ORDER BY p.start", (cid, lo, hi))
-        return [{"start": r[0], "stop": r[1], "title": r[2], "desc": r[3], "category": r[4]} for r in rows]
+        return [{"start": r[0], "stop": r[1], "title": r[2], "desc": r[3], "category": r[4], "sub_title": r[5],
+                 "season": r[6], "episode": r[7], "part": r[8], "repeat": bool(r[9]), "icon": r[10], "year": r[11]}
+                for r in rows]
+
+    def learn(self, items: list[tuple[str, str, Number]], now: int) -> None:
+        """Remember season/episode per (series title, episode title) from a guide file."""
+        rows = {}
+        for title, sub, num in items:
+            t, s = norm(title), norm(sub)
+            if t and s and num.episode is not None:
+                rows[(t, s)] = (t, s, num.season, num.episode, num.part, now)
+        if not rows:
+            return
+        with self._lock:
+            self._con.executemany("INSERT OR REPLACE INTO learned_episode VALUES (?, ?, ?, ?, ?, ?)", list(rows.values()))
+            self._con.execute("DELETE FROM learned_episode WHERE seen < ?", (now - LEARN_KEEP,))
+
+    def learned(self, title: str, sub_title: str) -> Number | None:
+        r = self._rows("SELECT season, episode, part FROM learned_episode WHERE title = ? AND sub_title = ?",
+                       (norm(title), norm(sub_title)))
+        return Number(r[0][0], r[0][1], r[0][2], "learned") if r else None
 
     def guide(self, ids: list[str], lo: int, hi: int) -> dict[str, list[dict]]:
         if not ids:

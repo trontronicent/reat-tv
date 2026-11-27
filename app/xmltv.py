@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from app.episodes import best, parse_episode_num
+
 TIME_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})(\d{2})?(\d{2})?(\d{2})?\s*([+-]\d{4})?$")
 
 
@@ -25,6 +27,13 @@ class Programme:
     title: str
     desc: str = ""
     category: str = ""
+    sub_title: str = ""             # the episode's title
+    season: int | None = None       # from <episode-num>, 1-based
+    episode: int | None = None
+    part: int | None = None         # "Teil 1/2"
+    repeat: bool = False            # <previously-shown>
+    icon: str = ""
+    year: str = ""
 
 
 def parse_xmltv_time(s: str) -> int | None:
@@ -69,17 +78,35 @@ def read_channels(path) -> list[EpgChannel]:
     return out
 
 
-def read_programmes(path, wanted: set[str], lo: int, hi: int) -> Iterator[Programme]:
-    """Programmes of the channels in `wanted` that touch the window [lo, hi). End can be None."""
+def _number(el: ET.Element):
+    return best(*(parse_episode_num(n.get("system", ""), n.text or "") for n in el.findall("episode-num")))
+
+
+def read_programmes(path, wanted: set[str], lo: int, hi: int, learn=None) -> Iterator[Programme]:
+    """Programmes of the channels in `wanted` that touch the window [lo, hi). End can be None.
+    `learn(title, sub_title, number)` is called for EVERY programme in the file that has an episode title and a
+    number, also on channels nobody watches: that is how a repeat or a sister channel without numbers gets them."""
     with _open(path) as f:
         for _event, el in ET.iterparse(f, events=("end",)):
             if el.tag != "programme":
                 continue
             cid = el.get("channel", "")
-            if cid in wanted:
-                start = parse_xmltv_time(el.get("start", ""))
-                stop = parse_xmltv_time(el.get("stop", ""))
+            if cid in wanted or learn is not None:
                 title = _text(el, "title")
-                if title and start is not None and start < hi and (stop is None or stop > lo):
-                    yield Programme(cid, start, stop, title, _text(el, "desc"), _text(el, "category"))
+                sub = _text(el, "sub-title")
+                num = _number(el) if el.find("episode-num") is not None else None
+                if learn is not None and title and sub and num is not None:
+                    learn(title, sub, num)
+                if cid in wanted:
+                    start = parse_xmltv_time(el.get("start", ""))
+                    stop = parse_xmltv_time(el.get("stop", ""))
+                    if title and start is not None and start < hi and (stop is None or stop > lo):
+                        icon = el.find("icon")
+                        yield Programme(cid, start, stop, title, _text(el, "desc"), _text(el, "category"),
+                                        sub_title=sub,
+                                        season=num.season if num else None, episode=num.episode if num else None,
+                                        part=num.part if num else None,
+                                        repeat=el.find("previously-shown") is not None,
+                                        icon=(icon.get("src", "") if icon is not None else "")[:500],
+                                        year=_text(el, "date")[:4])
             el.clear()

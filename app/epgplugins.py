@@ -170,11 +170,17 @@ def _execute(plugin: Plugin, task: dict, work_dir: Path, timeout: float, max_out
             path.unlink(missing_ok=True)
 
 
+def _num(v) -> int | None:
+    return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 100000 else None
+
+
 def programmes(rows: list[dict], lo: int, hi: int) -> list[Programme]:
     """The programmes within the window; `channel` is still the plugin's own value (matching happens afterward)."""
     out = []
     for r in rows:
         start, stop = r["start"], r["stop"]
         if r["title"] and start < hi and (stop is None or stop > lo):
-            out.append(Programme(r["channel"], start, stop, r["title"], r["desc"], r["category"]))
+            out.append(Programme(r["channel"], start, stop, r["title"], r["desc"], r["category"],
+                                 sub_title=str(r.get("sub_title") or ""), season=_num(r.get("season")),
+                                 episode=_num(r.get("episode"))))
     return out
