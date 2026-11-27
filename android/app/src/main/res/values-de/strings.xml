@@ -40,7 +40,7 @@
     <string name="series_count">%1$d aufgenommen · %2$d geplant</string>
     <string name="season_n">Staffel %1$d</string>
     <string name="season_none">Ohne Staffel</string>
-    <string name="tab_screen">PC-Bildschirm</string>
+    <string name="tab_screen">PC</string>
     <string name="screen_off">Der PC-Bildschirm ist nicht freigegeben.\nStarte am PC den Bildschirm-Helfer.</string>
     <string name="screen_scale">Bildgröße %1$d %%  (Hoch / Runter)</string>
     <string name="screen_busy">Der PC-Bildschirm wird schon auf einem anderen Gerät gezeigt.</string>
