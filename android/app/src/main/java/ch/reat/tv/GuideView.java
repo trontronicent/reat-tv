@@ -64,6 +64,7 @@ public class GuideView extends View {
     private List<Api.Channel> channels = new ArrayList<>();
     private final Map<String, List<Api.Programme>> data = new HashMap<>();
     private final Map<String, Boolean> requested = new HashMap<>();
+    private java.util.Set<String> recorded = new java.util.HashSet<>();   // "channel id:start" of planned recordings
     private Listener listener;
 
     // geometry (px), set in onSizeChanged
@@ -167,6 +168,16 @@ public class GuideView extends View {
             data.put(id, merged);
         }
         invalidate();
+    }
+
+    /** Programmes with a recording (scheduled, running or done) get a red dot, like REC. */
+    public void setRecorded(java.util.Set<String> keys) {
+        recorded = keys;
+        invalidate();
+    }
+
+    public static String recKey(String cid, long start) {
+        return cid + ":" + start;
     }
 
     /** A span failed to load: allow asking for it again. */
@@ -453,6 +464,13 @@ public class GuideView extends View {
                 boolean foc = fc != null && fc[2] == p;
                 drewFocus |= foc;
                 drawBlock(c, p.start, stop, p.title, Fmt.range(p), top, foc, p.start <= now && now < stop);
+                if (recorded.contains(recKey(ch.id, p.start))) {
+                    float rx = Math.min(x(stop), getWidth()) - 10 * dp;
+                    if (rx > chanW + 10 * dp) {
+                        fill.setColor(cLive);
+                        c.drawCircle(rx, top + 13 * dp, 4.5f * dp, fill);
+                    }
+                }
             }
             if (list.isEmpty() && fc == null) {
                 small.setColor(cMuted);

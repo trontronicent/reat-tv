@@ -36,7 +36,8 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
     private TextView status, message, clock, tabFav, tabAll, tabGuide, tabRec, btnServer;
     private TextView detailName, detailNow, detailDesc;
     private ImageView detailLogo;
-    private LinearLayout detail, epgRows, content;
+    private LinearLayout detail, epgRows, content, header;
+    private View tabScroll;
     private RecyclerView list;
     private ChannelAdapter adapter;
     private String tab = "fav";
@@ -74,6 +75,8 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
         tabRec = findViewById(R.id.tab_rec);
         btnServer = findViewById(R.id.btn_server);
         content = findViewById(R.id.content);
+        header = findViewById(R.id.header);
+        tabScroll = findViewById(R.id.tab_scroll);
         detail = findViewById(R.id.detail);
         detailName = findViewById(R.id.detail_name);
         detailNow = findViewById(R.id.detail_now);
@@ -112,6 +115,18 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
         boolean land = getResources().getConfiguration().orientation != Configuration.ORIENTATION_PORTRAIT;
         content.setOrientation(land ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         clock.setVisibility(land ? View.VISIBLE : View.GONE);   // narrow header: the tabs need the room
+        // portrait: the tabs get their own row below the logo, otherwise only the first one fits
+        LinearLayout root = (LinearLayout) header.getParent();
+        ((android.view.ViewGroup) tabScroll.getParent()).removeView(tabScroll);
+        if (land) {
+            header.addView(tabScroll, header.indexOfChild(clock),
+                    new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        } else {
+            LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            tp.topMargin = dp16(8);
+            root.addView(tabScroll, root.indexOfChild(header) + 1, tp);
+        }
         LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) list.getLayoutParams();
         LinearLayout.LayoutParams dp = (LinearLayout.LayoutParams) detail.getLayoutParams();
         if (land) {

@@ -47,6 +47,7 @@ public class GuideActivity extends Activity implements GuideView.Listener {
         grid = findViewById(R.id.grid);
         status = findViewById(R.id.guide_status);
         clock = findViewById(R.id.clock);
+        applyOrientation();
         if (Repo.base == null) {
             finish();
             return;
@@ -55,6 +56,36 @@ public class GuideActivity extends Activity implements GuideView.Listener {
         grid.setListener(this);
         grid.setChannels(list, getIntent().getStringExtra(EXTRA_FOCUS), Repo.lastChannel(this));
         grid.requestFocus();
+        loadRecorded();
+    }
+
+    /** Mark programmes that already have a recording (the guide's red dot). */
+    private void loadRecorded() {
+        String base = Repo.base;
+        io.execute(() -> {
+            try {
+                java.util.Set<String> keys = new java.util.HashSet<>();
+                for (Api.Recording r : Api.recordings(base)) {
+                    if (!"failed".equals(r.status)) keys.add(GuideView.recKey(r.channelId, r.start));
+                }
+                main.post(() -> grid.setRecorded(keys));
+            } catch (Exception e) {
+                Log.w(TAG, "recordings for the guide failed: " + e);
+            }
+        });
+    }
+
+    @Override
+    public void onConfigurationChanged(@androidx.annotation.NonNull android.content.res.Configuration c) {
+        super.onConfigurationChanged(c);
+        applyOrientation();
+    }
+
+    /** Portrait (phone): no room for the clock and the D-pad hint next to the title. */
+    private void applyOrientation() {
+        boolean land = getResources().getConfiguration().orientation
+                != android.content.res.Configuration.ORIENTATION_PORTRAIT;
+        clock.setVisibility(land ? android.view.View.VISIBLE : android.view.View.GONE);
     }
 
     @Override
@@ -101,7 +132,9 @@ public class GuideActivity extends Activity implements GuideView.Listener {
 
     private void setPending(int d) {
         pending = Math.max(0, pending + d);
-        status.setText(pending > 0 ? getString(R.string.guide_loading) : getString(R.string.guide_hint));
+        boolean land = getResources().getConfiguration().orientation
+                != android.content.res.Configuration.ORIENTATION_PORTRAIT;   // the D-pad hint only on a TV
+        status.setText(pending > 0 ? getString(R.string.guide_loading) : land ? getString(R.string.guide_hint) : "");
     }
 
     @Override
@@ -160,7 +193,10 @@ public class GuideActivity extends Activity implements GuideView.Listener {
             try {
                 Api.scheduleRecording(base, ch.id, p);
                 Log.i(TAG, "recording scheduled: " + ch.id + " " + p.title + " " + p.start);
-                main.post(() -> Toast.makeText(this, getString(R.string.rec_scheduled, p.title), Toast.LENGTH_LONG).show());
+                main.post(() -> {
+                    Toast.makeText(this, getString(R.string.rec_scheduled, p.title), Toast.LENGTH_LONG).show();
+                    loadRecorded();
+                });
             } catch (Exception e) {
                 Log.w(TAG, "schedule failed: " + e);
                 main.post(() -> Toast.makeText(this, getString(R.string.rec_failed, String.valueOf(e.getMessage())), Toast.LENGTH_LONG).show());
