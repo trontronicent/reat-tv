@@ -40,7 +40,8 @@ class FakeCC:
     def __init__(self, fail=False):
         self.media_controller = FakeMC(fail)
         self.rc = FakeRC()
-        self.socket_client = SimpleNamespace(is_connected=True, receiver_controller=self.rc)
+        self.socket_client = SimpleNamespace(is_connected=True, receiver_controller=self.rc,
+                                             app_namespaces=["urn:x-cast:com.google.cast.media"])
         self.status = SimpleNamespace(volume_level=0.5)
         self.quit = False
         self.disconnected = False
@@ -184,6 +185,20 @@ def test_status_waits_for_media_status_after_fresh_connect():
     st = ctrl.status()
     assert st["state"] == "PLAYING" and st["channel_id"] == "81694ead1774"
 
+
+
+def test_status_does_not_launch_receiver_over_another_app():
+    # the Reat TV Android app (or Plex, YouTube) has no media namespace: asking for the media status would make
+    # pychromecast launch the Default Media Receiver over it on every fresh connection, e.g. after a server restart
+    cc = FakeCC()
+    cc.socket_client.app_namespaces = ["urn:x-cast:com.example.other"]
+    mc = cc.media_controller
+    mc.status.player_state = None
+    asked = []
+    mc.update_status = lambda: asked.append(1)
+    ctrl, _ = make([cc])
+    st = ctrl.status()
+    assert asked == [] and st["online"] is True and st["channel_id"] is None
 
 def test_status_does_not_hang_when_box_reports_no_media(monkeypatch):
     monkeypatch.setattr("app.cast.MEDIA_STATUS_WAIT", 0.2)

@@ -14,6 +14,7 @@ log = logging.getLogger("cast")
 ACTIVE_STATES = {"PLAYING", "BUFFERING", "PAUSED", "LOADING"}
 MEDIA_STATUS_WAIT = 2.0  # seconds status() waits for the media status after a fresh connection
 LAUNCH_WAIT = 15.0       # seconds play() waits at most for the Default Media Receiver to start
+MEDIA_NAMESPACE = "urn:x-cast:com.google.cast.media"
 DISCOVER_COOLDOWN = 30.0  # seconds between mDNS rediscovery attempts while status() sees the box offline
 STREAM_RE = re.compile(r"/stream/([0-9a-f]{12})\.m3u8")
 
@@ -216,6 +217,11 @@ class CastController:
         """Right after connecting, the media status is still empty: briefly wait for a running program,
         otherwise the first response shows "nothing playing" even though the box is currently playing a stream."""
         mc = cc.media_controller
+        # Only ask when the running app speaks the media namespace. Otherwise pychromecast's send_message LAUNCHES
+        # the Default Media Receiver to answer it, which pulls the box out of whatever it shows, e.g. the Reat TV
+        # Android app, on every fresh connection (after each server restart).
+        if MEDIA_NAMESPACE not in (getattr(cc.socket_client, "app_namespaces", None) or ()):
+            return
         try:
             mc.update_status()
         except Exception:
