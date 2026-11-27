@@ -519,6 +519,8 @@ I18N.de = {
   'dvr.cancel': 'Abbrechen',
   'dvr.delete': 'Löschen',
   'dvr.play': 'Abspielen',
+  'dvr.watchLive': 'Schon ansehen',
+  'dvr.liveFailed': 'Die laufende Aufnahme lässt sich nicht abspielen.',
   'dvr.download': 'Herunterladen',
   'dvr.settings.title': 'DVR',
   'dvr.settings.dir': 'Speicherpfad',

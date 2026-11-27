@@ -22,7 +22,7 @@ import androidx.media3.ui.PlayerView;
  * (held: faster), Rewind/Fast-forward 1 min, OK or Play/Pause pauses, Back returns. Resumes where it was left.
  */
 public class VodActivity extends Activity {
-    public static final String EXTRA_ID = "id", EXTRA_TITLE = "title", EXTRA_SUB = "sub";
+    public static final String EXTRA_ID = "id", EXTRA_TITLE = "title", EXTRA_SUB = "sub", EXTRA_LIVE = "live";
     private static final String TAG = "ReatTV";
     private static final long STEP_MS = 10_000, BIG_STEP_MS = 60_000;
 
@@ -98,9 +98,11 @@ public class VodActivity extends Activity {
             }
         });
         view.setPlayer(player);
-        String url = Api.recordingUrl(Repo.base, id);
+        // still recording: its HLS event playlist, from the start (0) and seekable up to now; done: the MP4
+        boolean live = getIntent().getBooleanExtra(EXTRA_LIVE, false);
+        String url = live ? Api.recordingLiveUrl(Repo.base, id) : Api.recordingUrl(Repo.base, id);
         Log.i(TAG, "VOD " + url);
-        player.setMediaItem(MediaItem.fromUri(url), Repo.resume(this, id));
+        player.setMediaItem(MediaItem.fromUri(url), live ? 0 : Repo.resume(this, id));
         player.prepare();
         player.setPlayWhenReady(true);
     }

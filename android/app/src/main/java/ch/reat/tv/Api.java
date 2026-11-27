@@ -198,6 +198,11 @@ public final class Api {
         return base + "/recordings/" + Uri.encode(id) + ".mp4";
     }
 
+    /** HLS event playlist of a recording that is still running (from its start up to now). */
+    public static String recordingLiveUrl(String base, String id) {
+        return base + "/recordings/" + Uri.encode(id) + "/live.m3u8";
+    }
+
     /** The stream: GET /stream/{cid}.m3u8?t=box */
     public static String streamUrl(String base, String cid) {
         return base + "/stream/" + Uri.encode(cid) + ".m3u8?t=" + TARGET;
@@ -281,7 +286,12 @@ public final class Api {
         public int season = -1, episode = -1;      // -1 = unknown
 
         public boolean playable() {
-            return "completed".equals(status);
+            return "completed".equals(status) || live();
+        }
+
+        /** Still recording: watchable from the start through its HLS event playlist. */
+        public boolean live() {
+            return "recording".equals(status) || "remuxing".equals(status);
         }
 
         static Recording from(JSONObject o) {

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shutil
 import subprocess
 import time
 import uuid
@@ -23,6 +24,8 @@ MIN_OUTPUT_BYTES = 100_000   # a remuxed file smaller than this means the source
 STOP_TIMEOUT = 10            # seconds to let ffmpeg end gracefully before killing it
 REMUX_TIMEOUT = 120
 MAX_RESTARTS = 5             # how often a dead recording ffmpeg is restarted (into a new part file) before giving up
+LIVE_SEGMENT_S = 4           # HLS segment length of the "watch while recording" copy
+LIVE_KEEP_S = 2 * 3600       # the live copy stays this long after the recording ended (someone may still watch it)
 
 
 def new_recording(channel_id: str, title: str, start: int, stop: int, *, channel_name: str = "", source: str = "manual",
@@ -107,11 +110,23 @@ class DvrScheduler:
         cands = [d / f"{rec_id}.ts", *[d / f"{rec_id}.part{i}.ts" for i in range(1, MAX_RESTARTS + 1)]]
         return [p for p in cands if p.is_file()]
 
+    def live_dir(self, rec_id: str) -> Path:
+        return self.recordings_dir() / f"{rec_id}.live"
+
     def _start_recording(self, rec: dict, part: int = 0) -> None:
         name = f"{rec['id']}.ts" if part == 0 else f"{rec['id']}.part{part}.ts"
         out = self.recordings_dir() / name
+        self.live_dir(rec["id"]).mkdir(exist_ok=True)
+        # One input, two outputs (tee): the .ts parts that become the MP4, as before, and an HLS event playlist to
+        # watch the recording while it runs. onfail=ignore: if the HLS copy fails, the recording itself goes on.
+        # Paths relative to the recordings folder (cwd): tee would read the ':' of "J:\..." as an option separator.
+        # append_list + discont_start: a restarted ffmpeg (part 1, 2 ...) continues the same playlist.
+        live = (f"[f=hls:onfail=ignore:hls_time={LIVE_SEGMENT_S}:hls_list_size=0:hls_playlist_type=event:"
+                f"hls_flags=append_list+discont_start:hls_segment_filename={rec['id']}.live/seg%05d.ts]"
+                f"{rec['id']}.live/index.m3u8")
         cmd = [self.settings.ffmpeg, "-hide_banner", "-loglevel", "warning", "-nostdin",
-              "-i", self._stream_url(rec["channel_id"]), "-c", "copy", "-f", "mpegts", str(out)]
+               "-i", self._stream_url(rec["channel_id"]), "-map", "0:v:0?", "-map", "0:a:0?",   # tee needs explicit streams
+               "-c", "copy", "-f", "tee", f"{live}|[f=mpegts]{name}"]
         log.info("DVR %s: recording %s -> %s", rec["id"], rec["channel_id"], out)
         try:    # ffmpeg's own warnings/errors used to be thrown away; keep them to see why a recording ends
             logf = open(self.recordings_dir() / f"{rec['id']}.ffmpeg.log", "ab")
@@ -123,7 +138,7 @@ class DvrScheduler:
         if logf is not None:
             self._logs[rec["id"]] = logf
         self._procs[rec["id"]] = self._popen(
-            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            cmd, cwd=str(self.recordings_dir()), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=logf if logf is not None else subprocess.DEVNULL,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
@@ -183,8 +198,34 @@ class DvrScheduler:
         self._close_log(rec["id"], remove=True)
         return "completed", str(mp4_path), None
 
+    def live_playlist(self, rec: dict) -> str | None:
+        """The HLS playlist of a running (or just finished) recording, None if there is none. Once ffmpeg is gone
+        (it is stopped hard) the playlist gets its end marker here, so players don't wait for more."""
+        path = self.live_dir(rec["id"]) / "index.m3u8"
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            return None
+        if rec["status"] not in ("warming", "recording") and "#EXT-X-ENDLIST" not in text:
+            text = text.rstrip("\n") + "\n#EXT-X-ENDLIST\n"
+        return text
+
+    def _clean_live(self, now: int) -> None:
+        """Live copies of recordings that ended more than LIVE_KEEP_S ago (or no longer exist) go."""
+        try:
+            dirs = list(self.recordings_dir().glob("*.live"))
+        except OSError:
+            return
+        for d in dirs:
+            rec = self.store.get_recording(d.name[:-len(".live")])
+            if rec is None or (rec["status"] in ("completed", "failed") and now - rec["stop_ts"] > LIVE_KEEP_S):
+                shutil.rmtree(d, ignore_errors=True)
+
     async def tick(self) -> None:
         now = int(self._clock())
+        if now - getattr(self, "_cleaned", 0) > 600:
+            self._cleaned = now
+            await asyncio.to_thread(self._clean_live, now)
         for rec in self.store.recordings():
             if rec["status"] not in ("scheduled", "warming", "recording"):
                 continue
@@ -223,6 +264,7 @@ class DvrScheduler:
         path = rec.get("file_path")
         if path:
             Path(path).unlink(missing_ok=True)
+        shutil.rmtree(self.live_dir(rec_id), ignore_errors=True)
         self.store.remove_recording(rec_id)
         return True
 

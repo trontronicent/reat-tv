@@ -80,7 +80,7 @@ def test_tick_warms_then_starts_then_stops_and_remuxes_on_time(tmp_path):
     assert sched._popen.calls[0].cmd[:2] == ["ffmpeg", "-hide_banner"]
     assert "http://127.0.0.1:8201/stream/zdf.m3u8" in sched._popen.calls[0].cmd
     out_arg = sched._popen.calls[0].cmd[-1]
-    assert out_arg.endswith("r1.ts")
+    assert out_arg.endswith("[f=mpegts]r1.ts") and "r1.live/index.m3u8" in out_arg     # tee: file + live HLS
 
     sched._clock = lambda: NOW + 200  # stop_ts reached
     asyncio.run(sched.tick())

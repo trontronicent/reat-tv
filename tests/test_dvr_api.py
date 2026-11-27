@@ -61,3 +61,25 @@ def test_dvr_settings_post_partial_body_only_changes_given_fields(env):
     env.client.post("/api/dvr/settings", json={"pad_start_min": 9})
     r = env.client.get("/api/dvr/settings").json()
     assert r["pad_start_min"] == 9 and r["pad_end_min"] == 5
+
+
+def test_live_playlist_while_recording_and_end_marker_after(env):
+    from pathlib import Path
+    rec = env.client.post("/api/dvr/recordings", json={"channel_id": ZDF, "title": "x",
+                                                        "start": 2_000_000_000, "stop": 2_000_000_900}).json()
+    rid = rec["id"]
+    assert env.client.get(f"/recordings/{rid}/live.m3u8").status_code == 404          # nothing recorded yet
+    live = Path(env.client.get("/api/dvr/settings").json()["dvr_dir"]) / f"{rid}.live"
+    live.mkdir(parents=True)
+    (live / "index.m3u8").write_text("#EXTM3U\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXTINF:4.0,\nseg00000.ts\n", encoding="utf-8")
+    (live / "seg00000.ts").write_bytes(b"TS" * 100)
+    env.store.update_recording(rid, status="recording")
+    r = env.client.get(f"/recordings/{rid}/live.m3u8")
+    assert r.status_code == 200 and "seg00000.ts" in r.text and "ENDLIST" not in r.text
+    assert env.client.get(f"/recordings/{rid}/seg00000.ts").content == b"TS" * 100
+    assert env.client.get(f"/recordings/{rid}/..%5Cstore.json").status_code == 404       # only segment names
+    assert env.client.get(f"/recordings/{rid}/index.m3u8").status_code == 404
+    env.store.update_recording(rid, status="remuxing")                                   # ffmpeg was stopped hard
+    assert env.client.get(f"/recordings/{rid}/live.m3u8").text.endswith("#EXT-X-ENDLIST\n")
+    env.client.delete(f"/api/dvr/recordings/{rid}")
+    assert not live.exists()

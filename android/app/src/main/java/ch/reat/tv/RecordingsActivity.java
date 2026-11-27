@@ -241,6 +241,7 @@ public class RecordingsActivity extends Activity {
         }
         Intent i = new Intent(this, VodActivity.class);
         i.putExtra(VodActivity.EXTRA_ID, r.id);
+        i.putExtra(VodActivity.EXTRA_LIVE, r.live());
         i.putExtra(VodActivity.EXTRA_TITLE, r.seriesId.isEmpty() ? r.title : episodeTitle(r));
         i.putExtra(VodActivity.EXTRA_SUB, (r.seriesId.isEmpty() ? "" : r.seriesTitle + "  ·  ") + r.channelName + "  ·  "
                 + Fmt.day(r.start) + "  " + Fmt.hm(r.start));

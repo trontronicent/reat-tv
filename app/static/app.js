@@ -1236,7 +1236,8 @@ async function loadRecordings() {
 }
 function recButtons(r) {
   const cancelable = r.status !== 'completed' && r.status !== 'failed';
-  return (r.status === 'completed' ? `<button class="primary small dvrplay" data-do="play" type="button"><svg viewBox="0 0 16 16"><path d="M4 2l10 6-10 6z"/></svg>${esc(t('dvr.play'))}</button>` : '') +
+  const live = r.status === 'recording' || r.status === 'remuxing';     // watch while it records (from the start)
+  return (r.status === 'completed' || live ? `<button class="primary small dvrplay" data-do="play" type="button"><svg viewBox="0 0 16 16"><path d="M4 2l10 6-10 6z"/></svg>${esc(live ? t('dvr.watchLive') : t('dvr.play'))}</button>` : '') +
     `<button class="ghost small" data-do="del" type="button">${esc(cancelable ? t('dvr.cancel') : t('dvr.delete'))}</button>`;
 }
 function renderSeries() {
@@ -1305,9 +1306,11 @@ function renderRecordings() {
   }).join('');
   box.innerHTML = groups || `<p class="hnote">${esc(t('dvr.list.empty'))}</p>`;
 }
+let recHls = null;
 function openRecording(id) {
   const r = recordings.find((x) => x.id === id);
   if (!r) return;
+  if (r.status === 'recording' || r.status === 'remuxing') return openLiveRecording(r);
   const url = `/recordings/${encodeURIComponent(id)}.mp4`;
   $('#recDlgTitle').textContent = r.series_id ? [r.title, epLabel(r), r.sub_title].filter(Boolean).join(' · ') : r.title;
   $('#recVideo').src = url;
@@ -1315,13 +1318,32 @@ function openRecording(id) {
   $('#recDlg').showModal();
   $('#recVideo').play().catch(() => {});
 }
+/** A running recording: its HLS event playlist, from the start, seekable up to now (hls.js, or native in Safari). */
+function openLiveRecording(r) {
+  const url = `/recordings/${encodeURIComponent(r.id)}/live.m3u8`;
+  const v = $('#recVideo');
+  $('#recDlgTitle').textContent = (r.series_id ? [r.title, epLabel(r), r.sub_title].filter(Boolean).join(' · ') : r.title) + ' · ' + t('dvr.status.recording');
+  $('#recDownload').removeAttribute('href');
+  $('#recDlg').showModal();
+  if (window.Hls && Hls.isSupported()) {
+    recHls = new Hls({ startPosition: 0 });
+    recHls.on(Hls.Events.ERROR, (_e, d) => { if (d.fatal) say(t('dvr.liveFailed'), true); });
+    recHls.loadSource(url);
+    recHls.attachMedia(v);
+  } else {
+    v.src = url;
+  }
+  v.play().catch(() => {});
+}
+function stopRecHls() { if (recHls) { recHls.destroy(); recHls = null; } }
 function closeRecording() {
+  stopRecHls();
   const v = $('#recVideo');
   v.pause(); v.removeAttribute('src'); v.load();
   if ($('#recDlg').open) $('#recDlg').close();
 }
 $('#recDlgClose').onclick = closeRecording;
-$('#recDlg').addEventListener('close', () => { const v = $('#recVideo'); v.pause(); v.removeAttribute('src'); v.load(); });
+$('#recDlg').addEventListener('close', () => { stopRecHls(); const v = $('#recVideo'); v.pause(); v.removeAttribute('src'); v.load(); });
 $('#recDlg').addEventListener('click', (e) => { if (e.target === $('#recDlg')) closeRecording(); });
 $('#dvrList').addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-do]');

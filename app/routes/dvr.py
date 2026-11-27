@@ -1,17 +1,19 @@
-"""DVR: schedule/list/cancel recordings, serve finished files for playback."""
+"""DVR: schedule/list/cancel recordings, series rules, serve finished files and running recordings for playback."""
 from __future__ import annotations
 
+import asyncio
+import re
+
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 
 from app.core import Core
-import asyncio
-
 from app.dvr import new_recording
 from app.schemas import DvrSettingsBody, RecordingBody, SeriesBody, SeriesPatchBody
 from app.series import new_rule
 
 NO_STORE = {"Cache-Control": "no-store"}
+SEGMENT_RE = re.compile(r"seg\d{5,6}\.ts")
 
 
 def build(c: Core) -> APIRouter:
@@ -110,6 +112,24 @@ def build(c: Core) -> APIRouter:
                 c.dvr.cancel(r["id"])
         store.remove_series(rule_id)
         return {"ok": True}
+
+    @router.get("/recordings/{rec_id}/live.m3u8")
+    def recording_live(rec_id: str):
+        """Watch a recording while it runs: an HLS event playlist from its start (seekable) to now."""
+        rec = store.get_recording(rec_id)
+        text = c.dvr.live_playlist(rec) if rec is not None else None
+        if text is None:
+            raise HTTPException(404, "Aufnahme läuft nicht")
+        return Response(text, media_type="application/vnd.apple.mpegurl", headers=NO_STORE)
+
+    @router.get("/recordings/{rec_id}/{segment}")
+    def recording_live_segment(rec_id: str, segment: str):
+        if not SEGMENT_RE.fullmatch(segment) or store.get_recording(rec_id) is None:
+            raise HTTPException(404, "Segment nicht gefunden")
+        path = c.dvr.live_dir(rec_id) / segment
+        if not path.is_file():
+            raise HTTPException(404, "Segment nicht gefunden")
+        return FileResponse(path, media_type="video/mp2t", headers={"Cache-Control": "max-age=3600"})
 
     @router.get("/recordings/{rec_id}.mp4")
     def recording_file(rec_id: str):

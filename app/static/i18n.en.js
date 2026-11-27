@@ -519,6 +519,8 @@ I18N.en = {
   'dvr.cancel': 'Cancel',
   'dvr.delete': 'Delete',
   'dvr.play': 'Play',
+  'dvr.watchLive': 'Watch now',
+  'dvr.liveFailed': 'The running recording cannot be played.',
   'dvr.download': 'Download',
   'dvr.settings.title': 'DVR',
   'dvr.settings.dir': 'Storage path',
