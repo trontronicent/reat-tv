@@ -5,8 +5,11 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
 from app.core import Core
+import asyncio
+
 from app.dvr import new_recording
-from app.schemas import DvrSettingsBody, RecordingBody
+from app.schemas import DvrSettingsBody, RecordingBody, SeriesBody, SeriesPatchBody
+from app.series import new_rule
 
 NO_STORE = {"Cache-Control": "no-store"}
 
@@ -49,8 +52,63 @@ def build(c: Core) -> APIRouter:
 
     @router.delete("/api/dvr/recordings/{rec_id}")
     def delete_recording(rec_id: str):
+        rec = store.get_recording(rec_id)
+        if rec is not None and rec.get("series_id"):
+            c.series.skip(rec)            # scheduled: don't bring it back; finished: counts as seen
         if not c.dvr.cancel(rec_id):
             raise HTTPException(404, "Aufnahme nicht gefunden")
+        return {"ok": True}
+
+    def series_view(rule: dict) -> dict:
+        recs = [r for r in store.recordings() if r.get("series_id") == rule["id"]]
+        out = {k: v for k, v in rule.items() if k not in ("have", "skipped")}
+        out.update(episodes_have=len({v.get("label") or k for k, v in (rule.get("have") or {}).items()}),
+                   scheduled=sum(r["status"] in ("scheduled", "warming") for r in recs),
+                   recording=sum(r["status"] in ("recording", "remuxing") for r in recs),
+                   completed=sum(r["status"] == "completed" for r in recs),
+                   failed=sum(r["status"] == "failed" for r in recs))
+        return out
+
+    @router.get("/api/dvr/series")
+    def list_series():
+        return sorted((series_view(r) for r in store.series_rules()), key=lambda r: r["title"].lower())
+
+    @router.post("/api/dvr/series")
+    async def create_series(body: SeriesBody):
+        ch = c.channel_or_404(body.channel_id)
+        if not body.title.strip():
+            raise HTTPException(400, "Titel fehlt")
+        for r in store.series_rules():
+            if r["channel_id"] == body.channel_id and r["title"].strip().lower() == body.title.strip().lower():
+                return series_view(r)            # the same series twice is the same rule
+        rule = new_rule(body.channel_id, body.title.strip(), channel_name=ch.name, match=body.match,
+                        new_only=body.new_only, keep=body.keep)
+        store.add_series(rule)
+        await asyncio.to_thread(c.series.run)    # schedule what the guide already shows right away
+        return series_view(store.get_series(rule["id"]))
+
+    @router.post("/api/dvr/series/{rule_id}")
+    async def patch_series(rule_id: str, body: SeriesPatchBody):
+        if store.get_series(rule_id) is None:
+            raise HTTPException(404, "Serie nicht gefunden")
+        fields = {k: v for k, v in body.model_dump().items() if v is not None}
+        if "match" in fields and fields["match"] not in ("exact", "prefix"):
+            raise HTTPException(400, "match: exact oder prefix")
+        if "keep" in fields:
+            fields["keep"] = max(0, fields["keep"])
+        store.update_series(rule_id, **fields)
+        await asyncio.to_thread(c.series.run)
+        return series_view(store.get_series(rule_id))
+
+    @router.delete("/api/dvr/series/{rule_id}")
+    def delete_series(rule_id: str, recordings: str = "keep"):
+        """Removes the rule and its not yet finished recordings; `recordings=all` also deletes the finished ones."""
+        if store.get_series(rule_id) is None:
+            raise HTTPException(404, "Serie nicht gefunden")
+        for r in store.recordings():
+            if r.get("series_id") == rule_id and (recordings == "all" or r["status"] in ("scheduled", "warming")):
+                c.dvr.cancel(r["id"])
+        store.remove_series(rule_id)
         return {"ok": True}
 
     @router.get("/recordings/{rec_id}.mp4")

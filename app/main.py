@@ -103,6 +103,9 @@ def start_background(c: Core) -> None:
     async def dvr_loop():
         await c.dvr.tick()
 
+    async def series_loop():
+        await asyncio.to_thread(c.series.run)
+
     bg = c.background
     bg.every(stats.STEP, sampler)
     bg.every(10, reaper, first_pause=True)
@@ -110,6 +113,7 @@ def start_background(c: Core) -> None:
     bg.every(3600, epg_loop)
     bg.every(60, link_loop)
     bg.every(10, dvr_loop, first_pause=True)
+    bg.every(60, series_loop, first_pause=True)
     bg.spawn(asyncio.to_thread(c.planner.encoders))
     bg.spawn(check_model())
 

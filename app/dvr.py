@@ -48,6 +48,22 @@ def new_recording(channel_id: str, title: str, start: int, stop: int, *, channel
     }
 
 
+def media_tags(rec: dict) -> list[str]:
+    """MP4 tags (iTunes style, read by Plex, Kodi, VLC) for a series episode: show, season, episode, episode title."""
+    if not rec.get("series_id"):
+        return []
+    tags = {"show": rec.get("series_title") or rec.get("title"), "network": rec.get("channel_name"),
+            "title": rec.get("sub_title") or rec.get("ep_label") or rec.get("title"),
+            "season_number": rec.get("season"), "episode_sort": rec.get("episode"),
+            "episode_id": rec.get("ep_label"), "description": (rec.get("desc") or "")[:1000],
+            "genre": rec.get("category"), "date": rec.get("year")}
+    out = []
+    for k, v in tags.items():
+        if v not in (None, ""):
+            out += ["-metadata", f"{k}={v}"]
+    return out
+
+
 def next_status(rec: dict, now: int, process_alive: bool | None = None) -> str | None:
     """Pure decision: the status a Recording should move to next, or None to stay put.
     `process_alive` is only meaningful (and only checked) while `status == "recording"`: None means
@@ -144,7 +160,7 @@ class DvrScheduler:
         comment = f"{rec.get('channel_name') or rec['channel_id']} \u2013 {rec['title']}"
         cmd = [self.settings.ffmpeg, "-hide_banner", "-loglevel", "warning", "-y",
                "-fflags", "+genpts+discardcorrupt", "-i", source,
-               "-c", "copy", "-metadata", f"comment={comment}", str(mp4_path)]
+               "-c", "copy", "-metadata", f"comment={comment}", *media_tags(rec), str(mp4_path)]
         try:
             result = self._run(cmd, capture_output=True, timeout=REMUX_TIMEOUT)
         except (OSError, subprocess.TimeoutExpired) as e:

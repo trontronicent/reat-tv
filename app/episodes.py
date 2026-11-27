@@ -120,12 +120,14 @@ def identities(title: str, sub_title: str, desc: str, number: Number | None, *, 
     """Keys under which this episode is known; two airings with a shared key are the same episode.
     `desc_ok` is False when the description doesn't tell episodes apart (the same synopsis on every episode)."""
     keys = set()
+    # parts of a double episode often share the episode title (and description): keep them apart
+    part = f":p{number.part}" if number is not None and number.part else ""
     if number is not None and number.episode is not None:
         keys.add(f"num:{number.season if number.season is not None else '-'}:{number.episode}:{number.part or 0}")
     if sk := subtitle_key(title, sub_title):
-        keys.add(f"sub:{sk}")
+        keys.add(f"sub:{sk}{part}")
     if desc_ok and (dk := desc_key(desc)):
-        keys.add(f"desc:{dk}")
+        keys.add(f"desc:{dk}{part}")
     return keys
 
 

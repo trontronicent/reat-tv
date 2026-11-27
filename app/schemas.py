@@ -108,6 +108,21 @@ class RecordingBody(BaseModel):
     pad_end_min: int | None = None
 
 
+class SeriesBody(BaseModel):
+    channel_id: str
+    title: str
+    match: str = "exact"          # "exact" or "prefix" (title starts with)
+    new_only: bool = False
+    keep: int = 0                 # keep the newest N recordings, 0 = all
+
+
+class SeriesPatchBody(BaseModel):
+    paused: bool | None = None
+    match: str | None = None
+    new_only: bool | None = None
+    keep: int | None = None
+
+
 class DvrSettingsBody(BaseModel):
     dvr_dir: str | None = None
     pad_start_min: int | None = None

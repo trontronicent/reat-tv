@@ -16,7 +16,7 @@ class Store:
         # offline: channels whose last test failed: id -> {"t": unix time, "error": message}
         # plex_nums: fixed channel numbers for Plex (id -> number), never reassigned
         self._d: dict = {"favorites": [], "fav_meta": {}, "names": {}, "settings": {}, "defaults": {},
-                         "overrides": {}, "offline": {}, "plex_nums": {}, "recordings": {}}
+                         "overrides": {}, "offline": {}, "plex_nums": {}, "recordings": {}, "series": {}}
         if self.path.exists():
             try:
                 loaded = json.loads(self.path.read_text(encoding="utf-8"))
@@ -244,4 +244,31 @@ class Store:
     def remove_recording(self, rec_id: str) -> None:
         with self._lock:
             self._d["recordings"].pop(rec_id, None)
+            self._save()
+
+    # series rules: id -> dict (see app/series.py)
+    def series_rules(self) -> list[dict]:
+        with self._lock:
+            return [dict(r) for r in self._d["series"].values()]
+
+    def get_series(self, rule_id: str) -> dict | None:
+        with self._lock:
+            r = self._d["series"].get(rule_id)
+            return dict(r) if r else None
+
+    def add_series(self, rule: dict) -> None:
+        with self._lock:
+            self._d["series"][rule["id"]] = rule
+            self._save()
+
+    def update_series(self, rule_id: str, **fields) -> None:
+        with self._lock:
+            r = self._d["series"].get(rule_id)
+            if r is not None:
+                r.update(fields)
+                self._save()
+
+    def remove_series(self, rule_id: str) -> None:
+        with self._lock:
+            self._d["series"].pop(rule_id, None)
             self._save()

@@ -21,6 +21,7 @@ from app.epgdb import EpgDb
 from app.planning import Planner
 from app.playlist import Channel, Playlist
 from app.relays import RelayHub
+from app.series import SeriesPlanner, media_duration
 from app.store import Store
 from app.streaminfo import make_probe
 from app.streamtest import BatchTest
@@ -54,6 +55,7 @@ class Core:
     background: Background
     dev_id: str
     dvr: DvrScheduler
+    series: object = None                                            # app.series.SeriesPlanner
     list_test_url: str | None = None                                  # which saved list is currently being tested
     test_lock: asyncio.Lock = field(default_factory=asyncio.Lock)     # individual tests run strictly one after another
 
@@ -146,10 +148,12 @@ def build_core(settings: Settings, *, client=None, playlist=None, store=None, tr
     meter = stats.Meter(None, lambda num: getattr(book.by_number(num), "id", None))
     dvr = DvrScheduler(store, client, settings, popen=dvr_popen or subprocess.Popen,
                        run=dvr_run or subprocess.run, clock=dvr_clock or time.time)
+    epg = epg or EpgService(EpgDb(settings.data_dir / "epg.sqlite"), settings.data_dir / "epg", plugin_dir=settings.data_dir / "plugins")
+    series = SeriesPlanner(store, epg.db, dvr, probe_duration=media_duration(settings.ffmpeg), clock=dvr_clock or time.time)
     return Core(settings=settings, store=store, playlist=playlist, client=client, book=book, planner=planner, transcoder=transcoder, relays=relays,
                 activity=Activity(release),
                 caster=caster or CastController(saved_box.get("host", settings.cast_host), saved_box.get("name", settings.cast_name)),
-                epg=epg or EpgService(EpgDb(settings.data_dir / "epg.sqlite"), settings.data_dir / "epg", plugin_dir=settings.data_dir / "plugins"),
+                epg=epg, series=series,
                 ts_stream=ts_stream, autostart=autostart or autostart_mod, net_provider=net_provider or access.networks, probe=probe,
                 batch=BatchTest(client, store.set_checks, probe=probe), meter=meter, numbers=stats.Stats(meter), background=background,
                 dev_id=plex.device_id(str(settings.data_dir.resolve())), dvr=dvr)
