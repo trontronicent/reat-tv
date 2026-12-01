@@ -32,7 +32,7 @@
 
   /* ---- Ansichten ---- */
   const tabView = (tb) => (tb === 'fav' || tb === 'all' ? 'list' : tb);
-  const titles = () => ({ all: t('tab.all'), fav: t('tab.favName'), guide: t('tab.guide'), help: t('tab.help'), settings: t('tab.settings') });
+  const titles = () => ({ all: t('tab.all'), fav: t('tab.favName'), guide: t('tab.guide'), dvr: t('tab.dvr'), help: t('tab.help'), settings: t('tab.settings') });
 
   function chrome() {
     const inPlayer = pane === 'player';

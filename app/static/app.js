@@ -1150,7 +1150,10 @@ function setLang(lang, save) {
   renderNotice();
   renderBoxCard();
   initRegionNames();
-  if (!selected) $('#title').setAttribute('data-i18n', 'now.none');
+  if (!selected) {
+    $('#title').setAttribute('data-i18n', 'now.none');
+    $('#title').textContent = t('now.none');
+  }
   readRow();
   if (state) {
     const pick = (id, key) => { const el = $(id); el.options[0].textContent = t(key); };
@@ -1167,6 +1170,7 @@ function setLang(lang, save) {
   if (testState) showTest(testState);
   if (tab === 'guide') renderGuide();
   if (tab === 'help') loadHelp();
+  renderDvrViews();
   if (selected) loadEpgCard();
   showBoxText();
   refreshPlaying(true);
@@ -1179,7 +1183,9 @@ function setLang(lang, save) {
   renderLogging();
   renderLists();
   renderFilters();
+  if (typeof loadBoxProfile === 'function') loadBoxProfile();
   if (window.dashRender) dashRender();
+  if (typeof epgSourcesShown !== 'undefined') epgSourcesShown = '';
   delete $('#epgcountries').dataset.ready;   // Ländernamen in der neuen Sprache
   refreshEpgStatus();
 }

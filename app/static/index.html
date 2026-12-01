@@ -301,15 +301,19 @@
         <pre id="logText" hidden></pre>
       </section>
 
-      <section data-sub="dvr" class="hcard">
+      <section data-sub="dvr" class="hcard" id="dvrSettingsCard">
         <h3 data-i18n="dvr.settings.title">DVR</h3>
-        <label><span data-i18n="dvr.settings.dir">Speicherpfad</span> <input id="dvrDir" type="text"></label>
-        <label><span data-i18n="dvr.settings.padStart">Standard-Vorlauf (Min.)</span> <input id="dvrSetPadStart" type="number" min="0" step="1"></label>
-        <label><span data-i18n="dvr.settings.padEnd">Standard-Nachlauf (Min.)</span> <input id="dvrSetPadEnd" type="number" min="0" step="1"></label>
-        <label class="row"><input id="dvrDetectAds" type="checkbox"> <span data-i18n="dvr.settings.detectAds">Werbung nach Aufnahme erkennen</span></label>
-        <label><span data-i18n="dvr.settings.tmdbKey">TMDB API-Key (optional)</span> <input id="dvrTmdbKey" type="password" autocomplete="off" placeholder="Optional für Filme & deutsche Metadaten" data-i18n-attr="placeholder:dvr.settings.tmdbPh"></label>
-        <label><span data-i18n="dvr.settings.thetvdbKey">TheTVDB API-Key (optional)</span> <input id="dvrThetvdbKey" type="password" autocomplete="off" placeholder="Optional für TheTVDB v4" data-i18n-attr="placeholder:dvr.settings.thetvdbPh"></label>
-        <button id="dvrSettingsSave" class="ghost" data-i18n="dvr.settings.save">Speichern</button>
+        <div class="pbgrid">
+          <label class="pbspan"><span data-i18n="dvr.settings.dir">Speicherpfad</span> <input id="dvrDir" type="text"></label>
+          <label><span data-i18n="dvr.settings.padStart">Standard-Vorlauf (Min.)</span> <input id="dvrSetPadStart" type="number" min="0" step="1"></label>
+          <label><span data-i18n="dvr.settings.padEnd">Standard-Nachlauf (Min.)</span> <input id="dvrSetPadEnd" type="number" min="0" step="1"></label>
+          <label><span data-i18n="dvr.settings.tmdbKey">TMDB API-Key (optional)</span> <input id="dvrTmdbKey" type="password" autocomplete="off" placeholder="Optional für Filme & deutsche Metadaten" data-i18n-attr="placeholder:dvr.settings.tmdbPh"></label>
+          <label><span data-i18n="dvr.settings.thetvdbKey">TheTVDB API-Key (optional)</span> <input id="dvrThetvdbKey" type="password" autocomplete="off" placeholder="Optional für TheTVDB v4" data-i18n-attr="placeholder:dvr.settings.thetvdbPh"></label>
+          <label class="chk pbspan"><input id="dvrDetectAds" type="checkbox"> <span data-i18n="dvr.settings.detectAds">Werbung nach Aufnahme erkennen</span></label>
+        </div>
+        <div class="autorow dvrset-acts">
+          <button id="dvrSettingsSave" class="primary" type="button" data-i18n="dvr.settings.save">Speichern</button>
+        </div>
       </section>
 
       <div id="setmsg"></div>
