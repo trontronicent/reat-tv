@@ -1,6 +1,7 @@
 package ch.reat.tv;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
@@ -22,19 +23,22 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.TreeSet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * The server's recordings (/api/dvr/recordings). Series recordings are one row per series; opening it shows the
- * episodes with a tab per season (EXTRA_SERIES). Finished ones play as MP4 in VodActivity; running and scheduled
- * ones are listed with their state. Deleting stays in the web app.
+ * The server's recordings (/api/dvr/recordings and /api/dvr/shows). In overview mode, tabs filter by category
+ * (Shows, Movies, Unclassified, Scheduled). Opening a show lists its episodes with a tab per season.
+ * Finished ones play as MP4 in VodActivity; running and scheduled ones are listed with their state.
+ * Long-pressing a recording lets you change its category.
  */
 public class RecordingsActivity extends Activity {
-    public static final String EXTRA_SERIES = "series", EXTRA_SERIES_TITLE = "series_title";
+    public static final String EXTRA_SERIES = "series", EXTRA_SERIES_TITLE = "series_title", EXTRA_SHOW_KEY = "show_key";
     private static final String TAG = "ReatTV";
+    private static final int CAT_SHOWS = 0, CAT_MOVIES = 1, CAT_UNCLASSIFIED = 2, CAT_SCHEDULED = 3;
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -45,13 +49,19 @@ public class RecordingsActivity extends Activity {
     private final Adapter adapter = new Adapter();
     private String focusId;
     private String seriesId;          // null: the overview
+    private String showKey;           // normalized show title key when opened from Shows tab
+    private int category = -1;
     private int season = Integer.MIN_VALUE;
+    private List<Api.Recording> allRecs = new ArrayList<>();
+    private List<Api.Show> allShows = new ArrayList<>();
     private List<Api.Recording> episodes = new ArrayList<>();
 
-    /** A list row: a single recording, or (overview) a whole series. */
+    /** A list row: a single recording, or (overview Shows tab) a whole series/show. */
     private static final class Row {
-        Api.Recording rec;            // the recording, or the series' newest one
+        Api.Recording rec;            // the recording, or a representative recording for the show
+        Api.Show show;
         String seriesId;
+        String showKey;
         int done, planned;
         boolean live;
     }
@@ -69,8 +79,17 @@ public class RecordingsActivity extends Activity {
         list.setItemAnimator(null);
         list.setAdapter(adapter);
         seriesId = getIntent().getStringExtra(EXTRA_SERIES);
-        if (seriesId != null) ((TextView) findViewById(R.id.header_title)).setText(getIntent().getStringExtra(EXTRA_SERIES_TITLE));
+        showKey = getIntent().getStringExtra(EXTRA_SHOW_KEY);
+        if (isShowDetail()) ((TextView) findViewById(R.id.header_title)).setText(getIntent().getStringExtra(EXTRA_SERIES_TITLE));
         if (Repo.base == null) finish();
+    }
+
+    private boolean isShowDetail() {
+        return (seriesId != null && !seriesId.isEmpty()) || (showKey != null && !showKey.isEmpty());
+    }
+
+    private static String normKey(String s) {
+        return s == null ? "" : s.trim().toLowerCase(Locale.ROOT);
     }
 
     @Override
@@ -91,7 +110,18 @@ public class RecordingsActivity extends Activity {
         io.execute(() -> {
             try {
                 List<Api.Recording> recs = Api.recordings(base);
-                main.post(() -> fill(recs));
+                List<Api.Show> shows = new ArrayList<>();
+                try {
+                    shows = Api.shows(base);
+                } catch (Exception ignored) {
+                    // Older server without /api/dvr/shows: overview falls back to grouping recordings.
+                }
+                List<Api.Show> finalShows = shows;
+                main.post(() -> {
+                    allRecs = recs;
+                    allShows = finalShows;
+                    fill(recs);
+                });
             } catch (Exception e) {
                 Log.w(TAG, "recordings failed: " + e);
                 main.post(() -> show(getString(R.string.rec_load_failed, String.valueOf(e.getMessage()))));
@@ -118,12 +148,12 @@ public class RecordingsActivity extends Activity {
     }
 
     private void fill(List<Api.Recording> recs) {
-        List<Row> rows = seriesId == null ? overview(recs) : seriesRows(recs);
-        Log.i(TAG, "recordings: " + recs.size() + (seriesId != null ? " (series " + seriesId + ": " + rows.size() + ")" : ""));
+        List<Row> rows = !isShowDetail() ? overview(recs) : seriesRows(recs);
+        Log.i(TAG, "recordings: " + recs.size() + (isShowDetail() ? " (show " + (seriesId != null ? seriesId : showKey) + ": " + rows.size() + ")" : ""));
         adapter.items = rows;
         adapter.notifyDataSetChanged();
         if (rows.isEmpty()) {
-            show(getString(R.string.rec_empty));
+            show(getString(!isShowDetail() && !recs.isEmpty() ? R.string.cat_empty : R.string.rec_empty));
             return;
         }
         message.setVisibility(View.GONE);
@@ -131,7 +161,7 @@ public class RecordingsActivity extends Activity {
         int pos = 0;
         for (int i = 0; i < rows.size(); i++) {
             Row r = rows.get(i);
-            String id = r.seriesId != null && seriesId == null ? r.seriesId : r.rec.id;
+            String id = rowId(r);
             if (id.equals(focusId)) { pos = i; break; }
         }
         int p = pos;
@@ -142,40 +172,125 @@ public class RecordingsActivity extends Activity {
         });
     }
 
-    /** Single recordings and one row per series, ordered like the recordings (running, finished, upcoming). */
+    private String rowId(Row r) {
+        if (!isShowDetail() && category == CAT_SHOWS) {
+            if (r.showKey != null && !r.showKey.isEmpty()) return "show:" + r.showKey;
+            if (r.seriesId != null && !r.seriesId.isEmpty()) return "series:" + r.seriesId;
+        }
+        return r.rec != null ? r.rec.id : "";
+    }
+
+    /** Category tabs + rows for Shows, Movies, Unclassified, or Scheduled. */
     private List<Row> overview(List<Api.Recording> recs) {
         List<Api.Recording> sorted = new ArrayList<>(recs);
         sortByState(sorted);
-        Map<String, Row> series = new LinkedHashMap<>();
-        List<Row> out = new ArrayList<>();
+
+        List<Row> showRows = buildShowRows(sorted);
+        List<Row> movieRows = new ArrayList<>();
+        List<Row> unclassRows = new ArrayList<>();
+        List<Row> schedRows = new ArrayList<>();
         for (Api.Recording r : sorted) {
-            if (r.seriesId.isEmpty()) {
-                Row row = new Row();
-                row.rec = r;
-                out.add(row);
-                continue;
-            }
-            Row s = series.get(r.seriesId);
-            if (s == null) {
-                s = new Row();
-                s.rec = r;
-                s.seriesId = r.seriesId;
-                series.put(r.seriesId, s);
-                out.add(s);
-            }
-            if (r.playable()) s.done++;
-            else if ("scheduled".equals(r.status)) s.planned++;
-            if (rank(r) == 0) s.live = true;
+            Row row = new Row();
+            row.rec = r;
+            if ("movie".equals(r.mediaType)) movieRows.add(row);
+            else if (!"show".equals(r.mediaType)) unclassRows.add(row);
+            if ("scheduled".equals(r.status) || "warming".equals(r.status) || r.live()) schedRows.add(row);
         }
-        return out;
+
+        if (category < 0) {
+            if (!showRows.isEmpty()) category = CAT_SHOWS;
+            else if (!movieRows.isEmpty()) category = CAT_MOVIES;
+            else if (!unclassRows.isEmpty()) category = CAT_UNCLASSIFIED;
+            else if (!schedRows.isEmpty()) category = CAT_SCHEDULED;
+            else category = CAT_SHOWS;
+        }
+
+        buildCategoryTabs(showRows.size(), movieRows.size(), unclassRows.size(), schedRows.size());
+        switch (category) {
+            case CAT_SHOWS: return showRows;
+            case CAT_MOVIES: return movieRows;
+            case CAT_UNCLASSIFIED: return unclassRows;
+            case CAT_SCHEDULED: return schedRows;
+            default: return showRows;
+        }
     }
 
-    /** The episodes of one series, a tab per season (newest season first chosen), by episode number. */
+    private List<Row> buildShowRows(List<Api.Recording> sorted) {
+        Map<String, Row> byKey = new LinkedHashMap<>();
+        for (Api.Show s : allShows) {
+            Row row = new Row();
+            row.show = s;
+            row.showKey = s.key;
+            row.done = s.completed;
+            row.planned = s.scheduled;
+            row.live = s.recording > 0;
+            byKey.put(s.key, row);
+        }
+        for (Api.Recording r : sorted) {
+            if (!"show".equals(r.mediaType)) continue;
+            String k = normKey(r.seriesTitle.isEmpty() ? r.title : r.seriesTitle);
+            if (k.isEmpty()) continue;
+            Row row = byKey.get(k);
+            if (row == null) {
+                row = new Row();
+                row.showKey = k;
+                byKey.put(k, row);
+            }
+            if (row.rec == null) row.rec = r;
+            if ((row.seriesId == null || row.seriesId.isEmpty()) && !r.seriesId.isEmpty()) row.seriesId = r.seriesId;
+            if (row.show == null) {
+                if (r.playable()) row.done++;
+                else if ("scheduled".equals(r.status)) row.planned++;
+                if (rank(r) == 0) row.live = true;
+            }
+        }
+        return new ArrayList<>(byKey.values());
+    }
+
+    private void buildCategoryTabs(int showsN, int moviesN, int unclassN, int schedN) {
+        seasonScroll.setVisibility(View.VISIBLE);
+        seasonTabs.removeAllViews();
+        int[] cats = {CAT_SHOWS, CAT_MOVIES, CAT_UNCLASSIFIED, CAT_SCHEDULED};
+        String[] labels = {
+            tabLabel(R.string.cat_shows, showsN),
+            tabLabel(R.string.cat_movies, moviesN),
+            tabLabel(R.string.cat_unclassified, unclassN),
+            tabLabel(R.string.cat_scheduled, schedN)
+        };
+        for (int i = 0; i < cats.length; i++) {
+            int c = cats[i];
+            TextView tab = (TextView) LayoutInflater.from(this).inflate(R.layout.item_season_tab, seasonTabs, false);
+            tab.setText(labels[i]);
+            tab.setSelected(c == category);
+            tab.setOnClickListener(v -> {
+                category = c;
+                focusId = null;
+                fill(allRecs);
+                seasonTabs.post(() -> {
+                    for (int j = 0; j < seasonTabs.getChildCount(); j++) {
+                        View t = seasonTabs.getChildAt(j);
+                        if (t.isSelected()) t.requestFocus();
+                    }
+                });
+            });
+            seasonTabs.addView(tab);
+        }
+    }
+
+    private String tabLabel(int resId, int count) {
+        String name = getString(resId);
+        return count > 0 ? name + " (" + count + ")" : name;
+    }
+
+    /** The episodes of one show, a tab per season (newest season first chosen), by episode number. */
     private List<Row> seriesRows(List<Api.Recording> recs) {
         episodes = new ArrayList<>();
         TreeSet<Integer> seasons = new TreeSet<>();
         for (Api.Recording r : recs) {
-            if (seriesId.equals(r.seriesId)) {
+            boolean matchSeries = seriesId != null && !seriesId.isEmpty() && seriesId.equals(r.seriesId);
+            String rKey = normKey(r.seriesTitle.isEmpty() ? r.title : r.seriesTitle);
+            boolean matchKey = showKey != null && !showKey.isEmpty() && "show".equals(r.mediaType) && showKey.equals(rKey);
+            if (matchSeries || matchKey) {
                 episodes.add(r);
                 seasons.add(r.season);
             }
@@ -225,15 +340,20 @@ public class RecordingsActivity extends Activity {
     }
 
     private void open(Row row) {
-        Api.Recording r = row.rec;
-        if (row.seriesId != null && seriesId == null) {      // a series in the overview: open its seasons
-            focusId = row.seriesId;
+        if (!isShowDetail() && category == CAT_SHOWS) {      // a show in the overview: open its seasons/episodes
+            focusId = rowId(row);
+            String title = row.show != null && !row.show.title.isEmpty()
+                    ? row.show.title
+                    : (row.rec != null ? (row.rec.seriesTitle.isEmpty() ? row.rec.title : row.rec.seriesTitle) : "");
             Intent i = new Intent(this, RecordingsActivity.class);
-            i.putExtra(EXTRA_SERIES, row.seriesId);
-            i.putExtra(EXTRA_SERIES_TITLE, r.seriesTitle);
+            if (row.seriesId != null && !row.seriesId.isEmpty()) i.putExtra(EXTRA_SERIES, row.seriesId);
+            if (row.showKey != null && !row.showKey.isEmpty()) i.putExtra(EXTRA_SHOW_KEY, row.showKey);
+            i.putExtra(EXTRA_SERIES_TITLE, title);
             startActivity(i);
             return;
         }
+        Api.Recording r = row.rec;
+        if (r == null) return;
         focusId = r.id;
         if (!r.playable()) {
             Toast.makeText(this, r.error.isEmpty() ? getString(R.string.rec_not_ready) : r.error, Toast.LENGTH_LONG).show();
@@ -246,6 +366,30 @@ public class RecordingsActivity extends Activity {
         i.putExtra(VodActivity.EXTRA_SUB, (r.seriesId.isEmpty() ? "" : r.seriesTitle + "  ·  ") + r.channelName + "  ·  "
                 + Fmt.day(r.start) + "  " + Fmt.hm(r.start));
         startActivity(i);
+    }
+
+    private void chooseCategory(Api.Recording r) {
+        if (r == null) return;
+        String[] labels = {getString(R.string.cat_shows), getString(R.string.cat_movies), getString(R.string.cat_unclassified)};
+        String[] types = {"show", "movie", "unclassified"};
+        new AlertDialog.Builder(this)
+                .setTitle(getString(R.string.cat_choose, r.title))
+                .setItems(labels, (d, which) -> {
+                    String nextType = types[which];
+                    String base = Repo.base;
+                    io.execute(() -> {
+                        try {
+                            Api.patchRecordingMediaType(base, r.id, nextType);
+                            main.post(() -> {
+                                Toast.makeText(this, R.string.cat_updated, Toast.LENGTH_SHORT).show();
+                                load();
+                            });
+                        } catch (Exception e) {
+                            main.post(() -> Toast.makeText(this, String.valueOf(e.getMessage()), Toast.LENGTH_LONG).show());
+                        }
+                    });
+                })
+                .show();
     }
 
     private static String episodeTitle(Api.Recording r) {
@@ -287,23 +431,39 @@ public class RecordingsActivity extends Activity {
         public void onBindViewHolder(@NonNull Holder h, int position) {
             Row row = items.get(position);
             Api.Recording r = row.rec;
-            Api.Channel ch = Repo.byId(r.channelId);
-            String name = r.channelName.isEmpty() && ch != null ? ch.name : r.channelName;
-            if (row.seriesId != null && seriesId == null) {            // series in the overview
-                h.title.setText(r.seriesTitle);
-                h.sub.setText(name + "  ·  " + getString(R.string.series_count, row.done, row.planned));
+            Api.Channel ch = r != null ? Repo.byId(r.channelId) : null;
+            String name = r != null ? (r.channelName.isEmpty() && ch != null ? ch.name : r.channelName) : "";
+            String artKey = "";
+            if (!isShowDetail() && category == CAT_SHOWS) {            // show in the overview
+                String title = row.show != null && !row.show.title.isEmpty()
+                        ? row.show.title
+                        : (r != null ? (r.seriesTitle.isEmpty() ? r.title : r.seriesTitle) : "");
+                if (row.show != null && !row.show.year.isEmpty()) title += " (" + row.show.year + ")";
+                h.title.setText(title);
+                String counts = getString(R.string.series_count, row.done, row.planned);
+                h.sub.setText(name.isEmpty() ? counts : name + "  ·  " + counts);
                 h.state.setText(row.live ? getString(R.string.st_recording) : "›");
                 h.state.setTextColor(row.live ? getColor(R.color.live) : getColor(R.color.cyan));
                 h.itemView.setAlpha(1f);
-            } else {
+                if (row.show != null && !row.show.posterKey.isEmpty()) artKey = row.show.posterKey;
+                else if (r != null) artKey = r.posterKey;
+            } else if (r != null) {
                 h.title.setText(r.seriesId.isEmpty() ? r.title : episodeTitle(r));
                 h.sub.setText(name + "  ·  " + Fmt.day(r.start) + "  " + Fmt.hm(r.start) + "–" + Fmt.hm(r.stop));
                 h.state.setText(stateText(r));
                 h.state.setTextColor(stateColor(r));
                 h.itemView.setAlpha(r.playable() ? 1f : 0.7f);
+                artKey = r.posterKey;
             }
-            LogoLoader.load(h.logo, !r.icon.isEmpty() ? r.icon : ch != null ? ch.logo : "");
+            String imgUrl = !artKey.isEmpty()
+                    ? Api.artworkUrl(Repo.base, artKey)
+                    : (r != null && !r.icon.isEmpty() ? r.icon : ch != null ? ch.logo : "");
+            LogoLoader.load(h.logo, imgUrl);
             h.itemView.setOnClickListener(v -> open(row));
+            h.itemView.setOnLongClickListener(r != null && (isShowDetail() || category != CAT_SHOWS) ? v -> {
+                chooseCategory(r);
+                return true;
+            } : null);
         }
 
         @Override

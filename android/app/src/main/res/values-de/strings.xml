@@ -57,6 +57,13 @@
     <string name="rec_scheduled">Aufnahme geplant: %1$s</string>
     <string name="rec_failed">Aufnahme konnte nicht geplant werden: %1$s</string>
     <string name="rec_title">Aufnahmen</string>
+    <string name="cat_shows">Serien</string>
+    <string name="cat_movies">Filme</string>
+    <string name="cat_unclassified">Nicht zugeordnet</string>
+    <string name="cat_scheduled">Geplant</string>
+    <string name="cat_empty">Keine Aufnahmen in dieser Kategorie.</string>
+    <string name="cat_choose">Kategorie: %1$s</string>
+    <string name="cat_updated">Kategorie aktualisiert.</string>
     <string name="rec_empty">Noch keine Aufnahmen. Planen im Programm (OK → Aufnehmen) oder in der Web-App.</string>
     <string name="rec_loading">Aufnahmen werden geladen…</string>
     <string name="rec_load_failed">Aufnahmen konnten nicht geladen werden: %1$s</string>

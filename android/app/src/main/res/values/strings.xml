@@ -58,6 +58,13 @@
     <string name="rec_scheduled">Recording scheduled: %1$s</string>
     <string name="rec_failed">Could not schedule the recording: %1$s</string>
     <string name="rec_title">Recordings</string>
+    <string name="cat_shows">Shows</string>
+    <string name="cat_movies">Movies</string>
+    <string name="cat_unclassified">Unclassified</string>
+    <string name="cat_scheduled">Scheduled</string>
+    <string name="cat_empty">No recordings in this category.</string>
+    <string name="cat_choose">Category: %1$s</string>
+    <string name="cat_updated">Category updated.</string>
     <string name="rec_empty">No recordings yet. Schedule one in the guide (OK → Record) or in the web app.</string>
     <string name="rec_loading">Loading recordings…</string>
     <string name="rec_load_failed">Could not load recordings: %1$s</string>

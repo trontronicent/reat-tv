@@ -140,6 +140,43 @@ public final class Api {
         return out;
     }
 
+    /** GET /api/dvr/shows */
+    public static List<Show> shows(String base) throws IOException, JSONException {
+        JSONArray arr = new JSONArray(get(base + "/api/dvr/shows", 5000, 15000));
+        List<Show> out = new ArrayList<>();
+        for (int i = 0; i < arr.length(); i++) out.add(Show.from(arr.getJSONObject(i)));
+        return out;
+    }
+
+    /** PATCH /api/dvr/recordings/{id} to update media_type ("show", "movie", "unclassified"). */
+    public static Recording patchRecordingMediaType(String base, String id, String mediaType) throws IOException, JSONException {
+        JSONObject body = new JSONObject();
+        body.put("media_type", mediaType);
+        HttpURLConnection con = (HttpURLConnection) new URL(base + "/api/dvr/recordings/" + Uri.encode(id)).openConnection();
+        con.setConnectTimeout(5000);
+        con.setReadTimeout(15000);
+        con.setRequestMethod("PATCH");
+        con.setDoOutput(true);
+        con.setRequestProperty("User-Agent", USER_AGENT);
+        con.setRequestProperty("Content-Type", "application/json");
+        try {
+            try (java.io.OutputStream out = con.getOutputStream()) {
+                out.write(body.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            int code = con.getResponseCode();
+            InputStream in = code < 400 ? con.getInputStream() : con.getErrorStream();
+            String text = in == null ? "" : new String(readAll(in), StandardCharsets.UTF_8);
+            if (code >= 400) throw new IOException("HTTP " + code + " " + shorten(text));
+            return Recording.from(new JSONObject(text));
+        } finally {
+            con.disconnect();
+        }
+    }
+
+    public static String artworkUrl(String base, String key) {
+        return key == null || key.isEmpty() ? "" : base + "/api/dvr/artwork/" + Uri.encode(key);
+    }
+
     /** POST /api/dvr/series: record every episode of this series on this channel. -> episodes scheduled now. */
     public static int scheduleSeries(String base, String cid, String title) throws IOException, JSONException {
         JSONObject body = new JSONObject();
@@ -287,11 +324,31 @@ public final class Api {
         public long startMs, endMs;
     }
 
+    public static final class Show {
+        public String key = "", title = "", overview = "", year = "", posterKey = "";
+        public int total, completed, scheduled, recording;
+
+        static Show from(JSONObject o) {
+            Show s = new Show();
+            s.key = o.optString("key", "");
+            s.title = o.optString("title", "");
+            s.overview = o.isNull("overview") ? "" : o.optString("overview", "");
+            s.year = o.isNull("year") ? "" : o.optString("year", "");
+            s.posterKey = o.isNull("poster_key") ? "" : o.optString("poster_key", "");
+            s.total = o.optInt("total", 0);
+            s.completed = o.optInt("completed", 0);
+            s.scheduled = o.optInt("scheduled", 0);
+            s.recording = o.optInt("recording", 0);
+            return s;
+        }
+    }
+
     public static final class Recording {
         public String id, channelId, channelName, title, status, error;
         public long start, stop;
         // series recordings (app/series.py on the server); seriesId empty for single recordings
         public String seriesId = "", seriesTitle = "", subTitle = "", epLabel = "", desc = "", icon = "";
+        public String mediaType = "unclassified", posterKey = "", year = "";
         public int season = -1, episode = -1;      // -1 = unknown
         public List<AdBreak> ads = new ArrayList<>();
 
@@ -322,6 +379,10 @@ public final class Api {
             r.icon = o.isNull("icon") ? "" : o.optString("icon", "");
             r.season = o.isNull("season") ? -1 : o.optInt("season", -1);
             r.episode = o.isNull("episode") ? -1 : o.optInt("episode", -1);
+            r.mediaType = o.isNull("media_type") ? "" : o.optString("media_type", "");
+            if (r.mediaType.isEmpty()) r.mediaType = (!r.seriesId.isEmpty() || r.season >= 0 || r.episode >= 0) ? "show" : "unclassified";
+            r.posterKey = o.isNull("poster_key") ? "" : o.optString("poster_key", "");
+            r.year = o.isNull("year") ? "" : o.optString("year", "");
             JSONArray adsArr = o.optJSONArray("ads");
             if (adsArr != null) {
                 for (int i = 0; i < adsArr.length(); i++) {
