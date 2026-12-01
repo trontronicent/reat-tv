@@ -54,6 +54,7 @@ def _fake_helper(monkeypatch, script):
             pass
 
     monkeypatch.setattr(screenhelper, "Audio", FakeAudio)
+    monkeypatch.setattr(screenhelper, "keep_display_on", lambda on: None)
     monkeypatch.setattr(screenhelper, "ffmpeg_args", lambda ff, ch: [sys.executable, "-c", script])
     monkeypatch.setattr(screenhelper.Handler, "current", None)
     monkeypatch.setattr(screenhelper.Handler, "busy", threading.Lock())

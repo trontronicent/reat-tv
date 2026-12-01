@@ -137,6 +137,21 @@ class Audio:
             self._pa.terminate()
 
 
+def keep_display_on(on: bool) -> None:
+    """Desktop Duplication delivers no frames while the monitor is powered off (measured 2026-12-01: 0 MB), so a
+    viewer wakes it and keeps it on for the stream's duration. Per thread: call on the streaming thread."""
+    if os.name != "nt":
+        return
+    import ctypes
+    ES_CONTINUOUS, ES_DISPLAY_REQUIRED = 0x80000000, 0x00000002
+    ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | (ES_DISPLAY_REQUIRED if on else 0))
+    if on:
+        # The flag stops it from going off; to switch an already-off monitor on, nudge the mouse there and back.
+        u = ctypes.windll.user32
+        u.mouse_event(0x0001, 1, 0, 0, 0)
+        u.mouse_event(0x0001, -1, 0, 0, 0)
+
+
 class _Live:
     """The running stream: when it last delivered data, and how to end it from outside (watchdog, takeover)."""
 
@@ -221,6 +236,7 @@ class Handler(BaseHTTPRequestHandler):
         Handler.current = live
         threading.Thread(target=live.watch, daemon=True).start()
         try:
+            keep_display_on(True)
             audio = Audio()
             proc = subprocess.Popen(ffmpeg_args(Handler.ffmpeg, audio.channels) if audio.rate == RATE else
                                     _resampled(ffmpeg_args(Handler.ffmpeg, audio.channels), audio.rate),
@@ -263,6 +279,7 @@ class Handler(BaseHTTPRequestHandler):
                     proc.wait()
             if audio:
                 audio.close()
+            keep_display_on(False)
             live.done = True
             if Handler.current is live:
                 Handler.current = None
