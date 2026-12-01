@@ -9,7 +9,15 @@ from fastapi.responses import FileResponse, Response
 
 from app.core import Core
 from app.dvr import DEFAULT_PAD_MIN, new_recording
-from app.schemas import DvrSettingsBody, RecordingBody, SeriesBody, SeriesPatchBody
+from app.metadata import norm_key, recording_kind
+from app.schemas import (
+    DvrSettingsBody,
+    RecordingBody,
+    RecordingMetaPatchBody,
+    SeriesBody,
+    SeriesPatchBody,
+    ShowMetaPatchBody,
+)
 from app.series import new_rule
 
 NO_STORE = {"Cache-Control": "no-store"}
@@ -22,7 +30,12 @@ def build(c: Core) -> APIRouter:
 
     @router.get("/api/dvr/recordings")
     def list_recordings():
-        return sorted(store.recordings(), key=lambda r: r["start_ts"])
+        out = []
+        for r in sorted(store.recordings(), key=lambda x: x["start_ts"]):
+            item = dict(r)
+            item["media_type"] = recording_kind(item)
+            out.append(item)
+        return out
 
     @router.post("/api/dvr/recordings")
     def create_recording(body: RecordingBody):
@@ -41,7 +54,9 @@ def build(c: Core) -> APIRouter:
         return {"dvr_dir": store.get_setting("dvr_dir") or str(c.dvr.recordings_dir()),
                 "pad_start_min": store.get_setting("dvr_pad_start_min", DEFAULT_PAD_MIN),
                 "pad_end_min": store.get_setting("dvr_pad_end_min", DEFAULT_PAD_MIN),
-                "detect_ads": bool(store.get_setting("dvr_detect_ads", True))}
+                "detect_ads": bool(store.get_setting("dvr_detect_ads", True)),
+                "tmdb_api_key": store.get_setting("tmdb_api_key", ""),
+                "thetvdb_api_key": store.get_setting("thetvdb_api_key", "")}
 
     @router.post("/api/dvr/settings")
     def set_dvr_settings(body: DvrSettingsBody):
@@ -53,6 +68,10 @@ def build(c: Core) -> APIRouter:
             store.set_setting("dvr_pad_end_min", body.pad_end_min)
         if body.detect_ads is not None:
             store.set_setting("dvr_detect_ads", body.detect_ads)
+        if body.tmdb_api_key is not None:
+            store.set_setting("tmdb_api_key", body.tmdb_api_key.strip())
+        if body.thetvdb_api_key is not None:
+            store.set_setting("thetvdb_api_key", body.thetvdb_api_key.strip())
         return get_dvr_settings()
 
     @router.get("/api/dvr/recordings/{rec_id}")
@@ -133,6 +152,105 @@ def build(c: Core) -> APIRouter:
                 c.dvr.cancel(r["id"])
         store.remove_series(rule_id)
         return {"ok": True}
+
+    @router.patch("/api/dvr/recordings/{rec_id}")
+    async def patch_recording(rec_id: str, body: RecordingMetaPatchBody):
+        rec = store.get_recording(rec_id)
+        if not rec:
+            raise HTTPException(404, "Aufnahme nicht gefunden")
+        fields = {k: v for k, v in body.model_dump().items() if v is not None}
+        if "media_type" in fields and fields["media_type"] not in ("show", "movie", "unclassified"):
+            raise HTTPException(400, "media_type: show, movie oder unclassified")
+        if "poster_url" in fields and c.metadata:
+            if fields["poster_url"]:
+                key = await asyncio.to_thread(c.metadata.cache_image, fields["poster_url"])
+                if key:
+                    fields["poster_key"] = key
+            else:
+                fields["poster_key"] = ""
+        season = fields.get("season", rec.get("season"))
+        episode = fields.get("episode", rec.get("episode"))
+        if season is not None or episode is not None:
+            s_part = f"S{int(season):02d}" if season is not None else ""
+            e_part = f"E{int(episode):02d}" if episode is not None else ""
+            fields["ep_label"] = s_part + e_part
+        store.update_recording(rec_id, **fields)
+        updated = store.get_recording(rec_id)
+        updated["media_type"] = recording_kind(updated)
+        return updated
+
+    def _collect_shows() -> list[dict]:
+        shows: dict[str, dict] = {}
+        all_meta = store.all_show_meta()
+        for rule in store.series_rules():
+            k = norm_key(rule["title"])
+            shows.setdefault(k, {"key": k, "title": rule["title"], "rule": series_view(rule), "recordings": []})
+        for rec in store.recordings():
+            if recording_kind(rec) != "show":
+                continue
+            stitle = (rec.get("series_title") or rec.get("title") or "").strip()
+            k = norm_key(stitle)
+            if not k:
+                continue
+            entry = shows.setdefault(k, {"key": k, "title": stitle, "rule": None, "recordings": []})
+            entry["recordings"].append(rec)
+        out = []
+        for k, entry in shows.items():
+            meta = all_meta.get(k) or {}
+            recs = entry["recordings"]
+            seasons = sorted({r["season"] for r in recs if r.get("season") is not None})
+            has_unnumbered = any(r.get("season") is None for r in recs)
+            out.append({
+                "key": k,
+                "title": meta.get("title") or entry["title"],
+                "overview": meta.get("overview") or "",
+                "year": meta.get("year") or "",
+                "genres": meta.get("genres") or [],
+                "poster_key": meta.get("poster_key") or "",
+                "poster_url": meta.get("poster_url") or "",
+                "provider": meta.get("provider") or "",
+                "external_id": meta.get("external_id") or "",
+                "rule": entry["rule"],
+                "seasons": seasons,
+                "has_unnumbered": has_unnumbered,
+                "total": len(recs),
+                "completed": sum(1 for r in recs if r.get("status") == "completed"),
+                "scheduled": sum(1 for r in recs if r.get("status") in ("scheduled", "warming")),
+                "recording": sum(1 for r in recs if r.get("status") in ("recording", "remuxing")),
+            })
+        return sorted(out, key=lambda s: s["title"].lower())
+
+    @router.get("/api/dvr/shows")
+    def list_shows():
+        return _collect_shows()
+
+    @router.post("/api/dvr/shows/enrich")
+    async def enrich_shows():
+        if c.metadata:
+            for s in _collect_shows():
+                if not s.get("poster_key") and not s.get("overview"):
+                    await asyncio.to_thread(c.metadata.ensure_show_meta, s["title"], fetch_online=True)
+        return _collect_shows()
+
+    @router.post("/api/dvr/shows/meta")
+    async def save_show_meta(body: ShowMetaPatchBody):
+        if not c.metadata:
+            raise HTTPException(503, "Metadaten-Dienst nicht verfügbar")
+        fields = {k: v for k, v in body.model_dump().items() if k != "key" and v is not None}
+        return await asyncio.to_thread(c.metadata.save_show_meta, body.key, fields)
+
+    @router.get("/api/dvr/metadata/search")
+    async def search_metadata(q: str, type: str = "multi", provider: str = "auto"):
+        if not c.metadata:
+            return []
+        return await asyncio.to_thread(c.metadata.search, q, type, provider)
+
+    @router.get("/api/dvr/artwork/{key}")
+    def get_artwork(key: str):
+        path = c.metadata.artwork_path(key) if c.metadata else None
+        if not path:
+            raise HTTPException(404, "Bild nicht gefunden")
+        return FileResponse(path, headers={"Cache-Control": "public, max-age=604800"})
 
     @router.get("/recordings/{rec_id}/live.m3u8")
     def recording_live(rec_id: str):

@@ -425,6 +425,8 @@ function renderDvrSettings() {
   $('#dvrSetPadStart').value = dvrSettings.pad_start_min;
   $('#dvrSetPadEnd').value = dvrSettings.pad_end_min;
   $('#dvrDetectAds').checked = dvrSettings.detect_ads !== false;
+  if ($('#dvrTmdbKey')) $('#dvrTmdbKey').value = dvrSettings.tmdb_api_key || '';
+  if ($('#dvrThetvdbKey')) $('#dvrThetvdbKey').value = dvrSettings.thetvdb_api_key || '';
   $('#dvrPadStart').placeholder = String(dvrSettings.pad_start_min);
   $('#dvrPadEnd').placeholder = String(dvrSettings.pad_end_min);
 }

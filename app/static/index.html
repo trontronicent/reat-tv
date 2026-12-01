@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#07090c">
   <title>Reat TV · IPTV Cast</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%2307090c'/%3E%3Crect x='5' y='8' width='22' height='15' rx='1.5' fill='none' stroke='%2319e3c2' stroke-width='2.5'/%3E%3Cpath d='M12 27h8' stroke='%2319e3c2' stroke-width='2.5'/%3E%3Ccircle cx='16' cy='15.5' r='3' fill='%23ff2d55'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/style.css?v=20261201a">
+  <link rel="stylesheet" href="/static/style.css?v=20261202a">
 </head>
 <body>
 <header class="top">
@@ -58,11 +58,11 @@
       <button id="tabFav" class="tab" role="tab" aria-selected="false"><svg class="ti" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 17l-5.2 2.7 1-5.9L3.5 9.7l5.9-.8z"/></svg><span class="tlabel"><span class="desk" data-i18n="tab.fav">★ Favoriten</span><span class="mob" data-i18n="tab.favName">Favoriten</span> <span id="favcount"></span></span></button>
       <button id="tabGuide" class="tab" role="tab" aria-selected="false"><svg class="ti" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></svg><span class="tlabel" data-i18n="tab.guide">Programm</span></button>
       <button id="tabHelp" class="tab" role="tab" aria-selected="false"><svg class="ti" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 1-1 1.7M12 17h.01"/></svg><span class="tlabel" data-i18n="tab.help">Hilfe</span></button>
-      <button id="tabSettings" class="tab tab-icon" role="tab" aria-selected="false" aria-label="Einstellungen" title="Einstellungen" data-i18n-attr="aria-label:tab.settings;title:tab.settings"><svg class="ti" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg><span class="tglyph" aria-hidden="true">⚙</span><span class="tlabel only-m" data-i18n="tab.settings">Einstellungen</span></button>
+      <button id="tabSettings" class="tab tab-icon" role="tab" aria-selected="false" aria-label="Einstellungen" title="Einstellungen" data-i18n-attr="aria-label:tab.settings;title:tab.settings"><svg class="ti" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg><span class="tlabel only-m" data-i18n="tab.settings">Einstellungen</span></button>
       <button id="tabDvr" class="tab" role="tab" aria-selected="false"><svg class="ti" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.4" fill="currentColor" stroke="none"/></svg><span class="tlabel" data-i18n="tab.dvr">Aufnahmen</span></button>
     </div>
     <div class="filters">
-      <input id="q" type="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Sender suchen …" aria-label="Suchen" data-i18n-attr="placeholder:f.search;aria-label:f.searchAria">
+      <input id="q" type="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Sender suchen" aria-label="Suchen" data-i18n-attr="placeholder:f.search;aria-label:f.searchAria">
       <button id="filterBtn" class="appbtn flt" type="button" aria-expanded="false" aria-controls="fmore" aria-label="Filter" data-i18n-attr="aria-label:m.filter">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
       </button>
@@ -77,7 +77,7 @@
       <div class="savedf">
         <select id="savedFilter" aria-label="Eigene Filter" data-i18n-attr="aria-label:f.saved"></select>
         <button id="filterSave" class="ghost small" type="button" data-i18n="f.save">Speichern</button>
-        <button id="filterDel" class="ghost small" type="button" hidden aria-label="Filter löschen" title="Filter löschen" data-i18n-attr="aria-label:f.del;title:f.del">✕</button>
+        <button id="filterDel" class="ghost small" type="button" hidden aria-label="Filter löschen" title="Filter löschen" data-i18n-attr="aria-label:f.del;title:f.del"><svg class="svgic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       </div>
       <label class="sortbox"><span data-i18n="f.sort">Favoriten sortieren</span>
         <select id="sort">
@@ -100,9 +100,9 @@
     <div id="list"><div class="emptylist" data-i18n="list.loading">Senderliste wird geladen …</div></div>
     <div id="guide">
       <div class="gbar">
-        <button id="gPrev" class="ghost small" data-i18n-attr="title:guide.prev;aria-label:guide.prev">◀</button>
+        <button id="gPrev" class="ghost small" data-i18n-attr="title:guide.prev;aria-label:guide.prev"><svg class="svgic" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>
         <button id="gNow" class="ghost small" data-i18n="guide.now">Jetzt</button>
-        <button id="gNext" class="ghost small" data-i18n-attr="title:guide.next;aria-label:guide.next">▶</button>
+        <button id="gNext" class="ghost small" data-i18n-attr="title:guide.next;aria-label:guide.next"><svg class="svgic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
         <span id="grange"></span>
       </div>
       <div class="gscroll"><div id="gcanvas"></div></div>
@@ -307,32 +307,77 @@
         <label><span data-i18n="dvr.settings.padStart">Standard-Vorlauf (Min.)</span> <input id="dvrSetPadStart" type="number" min="0" step="1"></label>
         <label><span data-i18n="dvr.settings.padEnd">Standard-Nachlauf (Min.)</span> <input id="dvrSetPadEnd" type="number" min="0" step="1"></label>
         <label class="row"><input id="dvrDetectAds" type="checkbox"> <span data-i18n="dvr.settings.detectAds">Werbung nach Aufnahme erkennen</span></label>
+        <label><span data-i18n="dvr.settings.tmdbKey">TMDB API-Key (optional)</span> <input id="dvrTmdbKey" type="password" autocomplete="off" placeholder="Optional für Filme & deutsche Metadaten" data-i18n-attr="placeholder:dvr.settings.tmdbPh"></label>
+        <label><span data-i18n="dvr.settings.thetvdbKey">TheTVDB API-Key (optional)</span> <input id="dvrThetvdbKey" type="password" autocomplete="off" placeholder="Optional für TheTVDB v4" data-i18n-attr="placeholder:dvr.settings.thetvdbPh"></label>
         <button id="dvrSettingsSave" class="ghost" data-i18n="dvr.settings.save">Speichern</button>
       </section>
 
       <div id="setmsg"></div>
     </div>
     <div id="dvr">
-      <section class="hcard">
-        <h3 data-i18n="dvr.plan.title">Aufnahme planen</h3>
-        <form id="dvrForm" class="dvrform">
-          <label><span data-i18n="dvr.plan.channel">Sender</span> <select id="dvrChannel" required></select></label>
-          <label><span data-i18n="dvr.plan.titleLabel">Titel</span> <input id="dvrTitle" type="text" required></label>
-          <label><span data-i18n="dvr.plan.start">Start</span> <input id="dvrStart" type="datetime-local" required></label>
-          <label><span data-i18n="dvr.plan.stop">Ende</span> <input id="dvrStop" type="datetime-local" required></label>
-          <label><span data-i18n="dvr.plan.padStart">Vorlauf (Min.)</span> <input id="dvrPadStart" type="number" min="0" step="1"></label>
-          <label><span data-i18n="dvr.plan.padEnd">Nachlauf (Min.)</span> <input id="dvrPadEnd" type="number" min="0" step="1"></label>
-          <button type="submit" class="primary" data-i18n="dvr.plan.submit">Planen</button>
-        </form>
-      </section>
-      <section class="hcard" id="dvrSeriesCard" hidden>
-        <h3 data-i18n="dvr.series.title">Serien</h3>
-        <div id="dvrSeries"></div>
-      </section>
-      <section class="hcard">
-        <h3 data-i18n="dvr.list.title">Aufnahmen</h3>
-        <div id="dvrList"></div>
-      </section>
+      <nav class="dvrhub" aria-label="Aufnahmen-Bereiche" data-i18n-attr="aria-label:dvr.nav.aria">
+        <button type="button" class="dvrhub-btn on" data-dvrview="shows">
+          <svg class="svgic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 9l6 3-6 3z"/></svg>
+          <span data-i18n="dvr.nav.shows">Serien</span>
+          <span class="dvrhub-cnt" id="dvrCntShows">0</span>
+        </button>
+        <button type="button" class="dvrhub-btn" data-dvrview="movies">
+          <svg class="svgic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M17 9h4M3 15h4M17 15h4"/></svg>
+          <span data-i18n="dvr.nav.movies">Filme</span>
+          <span class="dvrhub-cnt" id="dvrCntMovies">0</span>
+        </button>
+        <button type="button" class="dvrhub-btn" data-dvrview="unclassified">
+          <svg class="svgic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+          <span data-i18n="dvr.nav.unclassified">Nicht zugeordnet</span>
+          <span class="dvrhub-cnt" id="dvrCntUnclassified">0</span>
+        </button>
+        <button type="button" class="dvrhub-btn" data-dvrview="plan">
+          <svg class="svgic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          <span data-i18n="dvr.nav.plan">Aufnahme planen</span>
+          <span class="dvrhub-cnt" id="dvrCntPlan">0</span>
+        </button>
+      </nav>
+
+      <div id="dvrViewShows" class="dvrview">
+        <div id="dvrShowsGrid"></div>
+        <div id="dvrShowDetail" hidden></div>
+      </div>
+
+      <div id="dvrViewMovies" class="dvrview" hidden>
+        <div id="dvrMoviesGrid"></div>
+        <div id="dvrMovieDetail" hidden></div>
+      </div>
+
+      <div id="dvrViewUnclassified" class="dvrview" hidden>
+        <section class="hcard">
+          <h3 data-i18n="dvr.nav.unclassified">Unclassified Recordings</h3>
+          <div id="dvrUnclassifiedList"></div>
+        </section>
+      </div>
+
+      <div id="dvrViewPlan" class="dvrview" hidden>
+        <section class="hcard">
+          <h3 data-i18n="dvr.plan.title">Aufnahme planen</h3>
+          <form id="dvrForm" class="dvrform">
+            <label><span data-i18n="dvr.plan.channel">Sender</span> <select id="dvrChannel" required></select></label>
+            <label><span data-i18n="dvr.plan.titleLabel">Titel</span> <input id="dvrTitle" type="text" required></label>
+            <label><span data-i18n="dvr.plan.start">Start</span> <input id="dvrStart" type="datetime-local" required></label>
+            <label><span data-i18n="dvr.plan.stop">Ende</span> <input id="dvrStop" type="datetime-local" required></label>
+            <label><span data-i18n="dvr.plan.padStart">Vorlauf (Min.)</span> <input id="dvrPadStart" type="number" min="0" step="1"></label>
+            <label><span data-i18n="dvr.plan.padEnd">Nachlauf (Min.)</span> <input id="dvrPadEnd" type="number" min="0" step="1"></label>
+            <button type="submit" class="primary" data-i18n="dvr.plan.submit">Planen</button>
+          </form>
+        </section>
+        <section class="hcard" id="dvrPlanSeriesCard" hidden>
+          <h3 data-i18n="dvr.plan.series">Serienaufnahmen</h3>
+          <div id="dvrPlanSeriesList"></div>
+        </section>
+        <section class="hcard">
+          <h3 data-i18n="dvr.plan.timers">Geplante & laufende Aufnahmen</h3>
+          <div id="dvrPlanList"></div>
+        </section>
+      </div>
+
       <div id="dvrmsg"></div>
     </div>
   </section>
@@ -453,6 +498,50 @@
     </div>
   </form>
 </dialog>
+<dialog id="metaDlg" aria-labelledby="metaDlgTitle">
+  <form id="metaDlgForm" method="dialog">
+    <button id="metaDlgClose" class="dlgx" type="button" aria-label="Schließen" data-i18n-attr="aria-label:sd.close">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+    <h3 id="metaDlgTitle" data-i18n="meta.title">Metadaten bearbeiten</h3>
+    <div class="meta-search">
+      <input id="metaSearchQ" type="search" placeholder="Online suchen (TVmaze, TMDB, TheTVDB)" data-i18n-attr="placeholder:meta.searchPh">
+      <select id="metaSearchProv" aria-label="Quelle" data-i18n-attr="aria-label:meta.providerAria">
+        <option value="auto" data-i18n="meta.providerAll">Alle Quellen</option>
+        <option value="tvmaze">TVmaze</option>
+        <option value="tmdb">TMDB</option>
+        <option value="thetvdb">TheTVDB</option>
+      </select>
+      <button id="metaSearchBtn" class="ghost" type="button" data-i18n="meta.search">Suchen</button>
+    </div>
+    <div id="metaSearchResults" class="meta-results" hidden></div>
+    <div class="meta-fields">
+      <div id="metaTypeRow" class="meta-row">
+        <label><span data-i18n="meta.type">Typ</span>
+          <select id="metaType">
+            <option value="show" data-i18n="dvr.nav.shows">Shows</option>
+            <option value="movie" data-i18n="dvr.nav.movies">Movies</option>
+            <option value="unclassified" data-i18n="dvr.nav.unclassified">Unclassified Recordings</option>
+          </select>
+        </label>
+        <label><span data-i18n="meta.year">Jahr</span> <input id="metaYear" type="text" maxlength="10"></label>
+      </div>
+      <label><span data-i18n="meta.itemTitle">Titel</span> <input id="metaTitle" type="text" required></label>
+      <div id="metaShowFields" class="meta-row">
+        <label><span data-i18n="meta.seriesTitle">Serie</span> <input id="metaSeriesTitle" type="text"></label>
+        <label><span data-i18n="meta.season">Staffel</span> <input id="metaSeason" type="number" min="0" step="1"></label>
+        <label><span data-i18n="meta.episode">Episode</span> <input id="metaEpisode" type="number" min="0" step="1"></label>
+      </div>
+      <label id="metaSubTitleRow"><span data-i18n="meta.epTitle">Episodentitel</span> <input id="metaSubTitle" type="text"></label>
+      <label><span data-i18n="meta.posterUrl">Poster-URL</span> <input id="metaPosterUrl" type="url" placeholder="https://..."></label>
+      <label><span data-i18n="meta.overview">Beschreibung</span> <textarea id="metaOverview" rows="4"></textarea></label>
+    </div>
+    <div class="dlgbtns">
+      <button id="metaCancel" class="ghost" type="button" data-i18n="dlg.cancel">Abbrechen</button>
+      <button id="metaSave" class="primary" type="submit" data-i18n="meta.save">Speichern</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="dlg" aria-labelledby="dlgTitle" aria-describedby="dlgMsg">
   <form id="dlgForm" method="dialog">
     <h3 id="dlgTitle"></h3>
@@ -465,14 +554,14 @@
   </form>
 </dialog>
 
-<footer class="banner">made with <span class="heart" aria-label="love" data-i18n-attr="aria-label:banner.love">♥</span> by <b>rkayswiss / Reat Kay</b></footer>
+<footer class="banner">Reat TV · <b>rkayswiss / Reat Kay</b></footer>
 
 <script src="/static/vendor/hls.min.js"></script>
 <script src="/static/i18n.js?v=20261104a"></script>
-<script src="/static/i18n.de.js?v=20261104a"></script>
-<script src="/static/i18n.en.js?v=20261104a"></script>
-<script src="/static/app.js?v=20261201a"></script>
-<script src="/static/settings.js?v=20261104a"></script>
+<script src="/static/i18n.de.js?v=20261202a"></script>
+<script src="/static/i18n.en.js?v=20261202a"></script>
+<script src="/static/app.js?v=20261202a"></script>
+<script src="/static/settings.js?v=20261202a"></script>
 <script src="/static/boot.js?v=20261104a"></script>
 <script src="/static/mobile.js?v=20261104a"></script>
 <script src="/static/dashboard.js?v=20261104a"></script>

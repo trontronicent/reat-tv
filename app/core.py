@@ -19,6 +19,7 @@ from app.dvr import DvrScheduler
 from app.epg import COUNTRIES, DEFAULT_COUNTRIES, EpgService
 from app.epgdb import EpgDb
 from app.episodelookup import EpisodeLookup
+from app.metadata import MetadataService
 from app.planning import Planner
 from app.playlist import Channel, Playlist
 from app.relays import RelayHub
@@ -57,6 +58,7 @@ class Core:
     dev_id: str
     dvr: DvrScheduler
     series: object = None                                            # app.series.SeriesPlanner
+    metadata: MetadataService | None = None
     list_test_url: str | None = None                                  # which saved list is currently being tested
     test_lock: asyncio.Lock = field(default_factory=asyncio.Lock)     # individual tests run strictly one after another
 
@@ -153,10 +155,11 @@ def build_core(settings: Settings, *, client=None, playlist=None, store=None, tr
     lookup = EpisodeLookup(epg.db._con, epg.db._lock) if episode_lookup else None
     series = SeriesPlanner(store, epg.db, dvr, probe_duration=media_duration(settings.ffmpeg), lookup=lookup,
                            clock=dvr_clock or time.time)
+    metadata = MetadataService(store, settings.data_dir / "posters")
     return Core(settings=settings, store=store, playlist=playlist, client=client, book=book, planner=planner, transcoder=transcoder, relays=relays,
                 activity=Activity(release),
                 caster=caster or CastController(saved_box.get("host", settings.cast_host), saved_box.get("name", settings.cast_name)),
-                epg=epg, series=series,
+                epg=epg, series=series, metadata=metadata,
                 ts_stream=ts_stream, autostart=autostart or autostart_mod, net_provider=net_provider or access.networks, probe=probe,
                 batch=BatchTest(client, store.set_checks, probe=probe), meter=meter, numbers=stats.Stats(meter), background=background,
                 dev_id=plex.device_id(str(settings.data_dir.resolve())), dvr=dvr)

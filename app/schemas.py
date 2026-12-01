@@ -128,3 +128,31 @@ class DvrSettingsBody(BaseModel):
     pad_start_min: int | None = None
     pad_end_min: int | None = None
     detect_ads: bool | None = None
+    tmdb_api_key: str | None = None
+    thetvdb_api_key: str | None = None
+
+
+class RecordingMetaPatchBody(BaseModel):
+    title: str | None = None
+    media_type: str | None = None       # "show" | "movie" | "unclassified"
+    series_title: str | None = None
+    season: int | None = None
+    episode: int | None = None
+    sub_title: str | None = None
+    desc: str | None = None
+    year: str | None = None
+    genres: list[str] | None = None
+    poster_url: str | None = None
+    provider: str | None = None
+    external_id: str | None = None
+
+
+class ShowMetaPatchBody(BaseModel):
+    key: str
+    title: str | None = None
+    overview: str | None = None
+    year: str | None = None
+    genres: list[str] | None = None
+    poster_url: str | None = None
+    provider: str | None = None
+    external_id: str | None = None

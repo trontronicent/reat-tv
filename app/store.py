@@ -16,7 +16,7 @@ class Store:
         # offline: channels whose last test failed: id -> {"t": unix time, "error": message}
         # plex_nums: fixed channel numbers for Plex (id -> number), never reassigned
         self._d: dict = {"favorites": [], "fav_meta": {}, "names": {}, "settings": {}, "defaults": {},
-                         "overrides": {}, "offline": {}, "plex_nums": {}, "recordings": {}, "series": {}}
+                         "overrides": {}, "offline": {}, "plex_nums": {}, "recordings": {}, "series": {}, "show_meta": {}}
         if self.path.exists():
             try:
                 loaded = json.loads(self.path.read_text(encoding="utf-8"))
@@ -272,3 +272,18 @@ class Store:
         with self._lock:
             self._d["series"].pop(rule_id, None)
             self._save()
+
+    # show metadata (posters, overview, year, genres) keyed by normalized show title
+    def get_show_meta(self, key: str) -> dict | None:
+        with self._lock:
+            m = self._d.setdefault("show_meta", {}).get(key)
+            return dict(m) if m else None
+
+    def set_show_meta(self, key: str, meta: dict) -> None:
+        with self._lock:
+            self._d.setdefault("show_meta", {})[key] = meta
+            self._save()
+
+    def all_show_meta(self) -> dict[str, dict]:
+        with self._lock:
+            return {k: dict(v) for k, v in self._d.setdefault("show_meta", {}).items()}

@@ -52,7 +52,8 @@ def test_dvr_settings_get_default_and_post_updates(env):
     assert body["dvr_dir"]   # non-empty default path
 
     r2 = env.client.post("/api/dvr/settings", json={"pad_start_min": 7, "pad_end_min": 3})
-    assert r2.json() == {"dvr_dir": body["dvr_dir"], "pad_start_min": 7, "pad_end_min": 3, "detect_ads": True}
+    assert r2.json() == {"dvr_dir": body["dvr_dir"], "pad_start_min": 7, "pad_end_min": 3,
+                         "detect_ads": True, "tmdb_api_key": "", "thetvdb_api_key": ""}
     assert env.client.get("/api/dvr/settings").json()["pad_start_min"] == 7
 
 
@@ -83,3 +84,27 @@ def test_live_playlist_while_recording_and_end_marker_after(env):
     assert env.client.get(f"/recordings/{rid}/live.m3u8").text.endswith("#EXT-X-ENDLIST\n")
     env.client.delete(f"/api/dvr/recordings/{rid}")
     assert not live.exists()
+
+
+def test_recording_classification_and_shows_endpoint(env):
+    rec = env.client.post("/api/dvr/recordings", json={"channel_id": ZDF, "title": "Stargate",
+                                                        "start": 2_000_000_000, "stop": 2_000_000_900}).json()
+    rid = rec["id"]
+    assert env.client.get("/api/dvr/recordings").json()[0]["media_type"] == "unclassified"
+
+    patched = env.client.patch(f"/api/dvr/recordings/{rid}", json={
+        "media_type": "show", "series_title": "Stargate", "season": 4, "episode": 19, "sub_title": "Das Licht"
+    }).json()
+    assert patched["media_type"] == "show"
+    assert patched["ep_label"] == "S04E19"
+
+    shows = env.client.get("/api/dvr/shows").json()
+    assert len(shows) == 1
+    assert shows[0]["title"] == "Stargate"
+    assert shows[0]["seasons"] == [4]
+
+    meta = env.client.post("/api/dvr/shows/meta", json={
+        "key": "stargate", "title": "Stargate SG-1", "year": "1997", "overview": "Sci-Fi"
+    }).json()
+    assert meta["title"] == "Stargate SG-1"
+    assert env.client.get("/api/dvr/shows").json()[0]["title"] == "Stargate SG-1"
