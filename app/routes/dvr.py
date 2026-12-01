@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, Response
 
 from app.core import Core
-from app.dvr import new_recording
+from app.dvr import DEFAULT_PAD_MIN, new_recording
 from app.schemas import DvrSettingsBody, RecordingBody, SeriesBody, SeriesPatchBody
 from app.series import new_rule
 
@@ -29,8 +29,8 @@ def build(c: Core) -> APIRouter:
         ch = c.channel_or_404(body.channel_id)
         if body.stop <= body.start:
             raise HTTPException(400, "Ende muss nach dem Start liegen")
-        pad_start = body.pad_start_min if body.pad_start_min is not None else store.get_setting("dvr_pad_start_min", 0)
-        pad_end = body.pad_end_min if body.pad_end_min is not None else store.get_setting("dvr_pad_end_min", 0)
+        pad_start = body.pad_start_min if body.pad_start_min is not None else store.get_setting("dvr_pad_start_min", DEFAULT_PAD_MIN)
+        pad_end = body.pad_end_min if body.pad_end_min is not None else store.get_setting("dvr_pad_end_min", DEFAULT_PAD_MIN)
         rec = new_recording(body.channel_id, body.title, body.start, body.stop, channel_name=ch.name,
                             source=body.source, pad_start_min=pad_start, pad_end_min=pad_end)
         store.add_recording(rec)
@@ -39,8 +39,9 @@ def build(c: Core) -> APIRouter:
     @router.get("/api/dvr/settings")
     def get_dvr_settings():
         return {"dvr_dir": store.get_setting("dvr_dir") or str(c.dvr.recordings_dir()),
-                "pad_start_min": store.get_setting("dvr_pad_start_min", 0),
-                "pad_end_min": store.get_setting("dvr_pad_end_min", 0)}
+                "pad_start_min": store.get_setting("dvr_pad_start_min", DEFAULT_PAD_MIN),
+                "pad_end_min": store.get_setting("dvr_pad_end_min", DEFAULT_PAD_MIN),
+                "detect_ads": bool(store.get_setting("dvr_detect_ads", True))}
 
     @router.post("/api/dvr/settings")
     def set_dvr_settings(body: DvrSettingsBody):
@@ -50,7 +51,27 @@ def build(c: Core) -> APIRouter:
             store.set_setting("dvr_pad_start_min", body.pad_start_min)
         if body.pad_end_min is not None:
             store.set_setting("dvr_pad_end_min", body.pad_end_min)
+        if body.detect_ads is not None:
+            store.set_setting("dvr_detect_ads", body.detect_ads)
         return get_dvr_settings()
+
+    @router.get("/api/dvr/recordings/{rec_id}")
+    def get_recording(rec_id: str):
+        rec = store.get_recording(rec_id)
+        if not rec:
+            raise HTTPException(404, "Aufnahme nicht gefunden")
+        return rec
+
+    @router.post("/api/dvr/recordings/{rec_id}/detect-ads")
+    async def trigger_detect_ads(rec_id: str):
+        rec = store.get_recording(rec_id)
+        if not rec:
+            raise HTTPException(404, "Aufnahme nicht gefunden")
+        if rec.get("status") != "completed" or not rec.get("file_path"):
+            raise HTTPException(400, "Aufnahme ist noch nicht abgeschlossen")
+        store.update_recording(rec_id, ads_status="pending")
+        c.dvr.schedule_ad_detection(rec_id, background=False)
+        return {"ok": True, "ads_status": "pending"}
 
     @router.delete("/api/dvr/recordings/{rec_id}")
     def delete_recording(rec_id: str):

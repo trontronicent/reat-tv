@@ -69,5 +69,6 @@
     <string name="st_completed">ready</string>
     <string name="rec_not_ready">This recording is not finished yet.</string>
     <string name="vod_hint">◀▶ seek · OK pause · Back list</string>
+    <string name="skip_ad">Skip Ad  ▶▶</string>
     <string name="vod_sep" translatable="false">" / "</string>
 </resources>

@@ -244,12 +244,13 @@ class _Job:
     segments: dict[str, bytes] = field(default_factory=dict)
     fmt: str = "mpegts"
     playlists: dict[str, str] = field(default_factory=dict)
+    last_output: float = 0.0
 
 
 class TranscodeManager:
     def __init__(self, ffmpeg: str, work_dir: Path | str, idle_seconds: int = 30,
                  popen=subprocess.Popen, clock=time.monotonic, ai_launch=None, in_memory: bool = True, hls_time: int = 2,
-                 origin=None):
+                 origin=None, stale_seconds: float | None = None):
         self.ffmpeg = ffmpeg
         self.work_dir = Path(work_dir)
         self.idle_seconds = idle_seconds
@@ -258,6 +259,7 @@ class TranscodeManager:
         self._clock = clock
         self._in_memory = in_memory
         self.hls_time = hls_time
+        self.stale_seconds = float(stale_seconds) if stale_seconds is not None else max(20.0, hls_time * 8.0)
         self._origin = origin
         self._jobs: dict[str, _Job] = {}
         self._lock = threading.RLock()
@@ -276,6 +278,7 @@ class TranscodeManager:
             job = self._jobs.get(key)
             if not job or job.gen != gen:
                 return
+            job.last_output = self._clock()
             if name.endswith(".m3u8"):
                 text = data.decode("utf-8", errors="replace")
                 job.playlists[name] = text
@@ -296,15 +299,33 @@ class TranscodeManager:
             if job and job.gen == gen:
                 job.segments.pop(name, None)
 
+    def _is_stale(self, job: _Job, now: float) -> bool:
+        """True if an in-memory job has stopped writing segments/playlists (e.g. deadlocked on ENOMEM)."""
+        if not self._in_memory:
+            return False
+        if job.playlists or job.segments:
+            return (now - job.last_output) > self.stale_seconds
+        return (now - job.started) > max(self.stale_seconds, 60.0)
+
+    def _job_alive(self, job: _Job, now: float | None = None) -> bool:
+        if job.proc.poll() is not None:
+            return False
+        if now is None:
+            now = self._clock()
+        return not self._is_stale(job, now)
+
     def ensure(self, channel: Channel, encoder: str, spec=None, profile: str = "", fmt: str = "mpegts",
                video_index: int | None = None) -> None:
         key = job_key(channel.id, profile)
         with self._lock:
+            now = self._clock()
             job = self._jobs.get(key)
-            if job and job.encoder == encoder and job.fmt == fmt and job.proc.poll() is None:
-                job.last = self._clock()
+            if job and job.encoder == encoder and job.fmt == fmt and self._job_alive(job, now):
+                job.last = now
                 return
             if job:
+                if job.proc.poll() is None and self._is_stale(job, now):
+                    logger.warning("Job %s stalled (no output for %.0fs), restarting", key, now - job.last_output)
                 self._kill(key)
             d = self.work_dir / key
             shutil.rmtree(d, ignore_errors=True)
@@ -325,24 +346,27 @@ class TranscodeManager:
                 proc = self._popen(cmd,
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log,
                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            self._jobs[key] = _Job(proc, d, encoder, self._clock(), log, ai, self._clock(), gen, fmt=fmt)
+            now = self._clock()
+            self._jobs[key] = _Job(proc, d, encoder, now, log, ai, now, gen, fmt=fmt, last_output=now)
             logger.info("Job %s started (%s, %s)", key, channel.name, encoder)
 
     def running(self) -> list[str]:
         """Job keys of all running ffmpeg jobs (channel id, with profile when upscaling)."""
         with self._lock:
-            return [k for k, j in self._jobs.items() if j.proc.poll() is None]
+            now = self._clock()
+            return [k for k, j in self._jobs.items() if self._job_alive(j, now)]
 
     def jobs(self) -> list[dict]:
         """Running jobs for the dashboard: {key, encoder, age}."""
         with self._lock:
             now = self._clock()
-            return [{"key": k, "encoder": j.encoder, "age": round(now - j.started)} for k, j in self._jobs.items() if j.proc.poll() is None]
+            return [{"key": k, "encoder": j.encoder, "age": round(now - j.started)} for k, j in self._jobs.items() if self._job_alive(j, now)]
 
     def ai_count(self) -> int:
         """How many streams are currently running through the model."""
         with self._lock:
-            return sum(1 for j in self._jobs.values() if j.ai and j.proc.poll() is None)
+            now = self._clock()
+            return sum(1 for j in self._jobs.values() if j.ai and self._job_alive(j, now))
 
     def touch(self, cid: str) -> None:
         job = self._jobs.get(cid)
@@ -353,7 +377,7 @@ class TranscodeManager:
 
     def is_alive(self, cid: str) -> bool:
         job = self._jobs.get(cid)
-        return bool(job and job.proc.poll() is None)
+        return bool(job and self._job_alive(job))
 
     @staticmethod
     def _job_text(job: _Job, name: str) -> str | None:
@@ -447,8 +471,15 @@ class TranscodeManager:
     def reap(self) -> None:
         with self._lock:
             now = self._clock()
-            for cid in [c for c, j in self._jobs.items() if now - j.last > self.idle_seconds]:
-                self._kill(cid)
+            for cid, j in list(self._jobs.items()):
+                if now - j.last > self.idle_seconds:
+                    self._kill(cid)
+                elif j.proc.poll() is not None:
+                    logger.info("Job %s exited (rc=%s), cleaning up", cid, j.proc.poll())
+                    self._kill(cid)
+                elif self._is_stale(j, now):
+                    logger.warning("Job %s stalled (no output for %.0fs), killing for recovery", cid, now - j.last_output)
+                    self._kill(cid)
 
     def stop_channel(self, cid: str) -> None:
         """Stop all jobs of this channel (every profile)."""

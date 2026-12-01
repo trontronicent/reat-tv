@@ -17,15 +17,27 @@
         android:paddingEnd="@dimen/edge_h"
         android:paddingBottom="@dimen/edge_v">
 
-        <androidx.media3.ui.DefaultTimeBar
-            android:id="@id/exo_progress"
+        <FrameLayout
             android:layout_width="match_parent"
-            android:layout_height="26dp"
-            android:focusable="false"
-            app:buffered_color="#552A384A"
-            app:played_color="@color/cyan"
-            app:scrubber_color="@color/cyan"
-            app:unplayed_color="#33FFFFFF" />
+            android:layout_height="26dp">
+
+            <androidx.media3.ui.DefaultTimeBar
+                android:id="@id/exo_progress"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:focusable="false"
+                app:buffered_color="#552A384A"
+                app:played_color="@color/cyan"
+                app:scrubber_color="@color/cyan"
+                app:unplayed_color="#33FFFFFF" />
+
+            <ch.reat.tv.AdTimeOverlay
+                android:id="@+id/ad_time_overlay"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clickable="false"
+                android:focusable="false" />
+        </FrameLayout>
 
         <LinearLayout
             android:layout_width="match_parent"

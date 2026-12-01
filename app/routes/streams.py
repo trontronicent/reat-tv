@@ -119,6 +119,8 @@ def build(c: Core) -> APIRouter:
     def tx_file(cid: str, name: str):
         if not SAFE_NAME.match(name):
             raise HTTPException(404, "Datei nicht gefunden")
+        if name.endswith(".m3u8") and not transcoder.is_alive(cid):
+            raise HTTPException(404, "Datei nicht gefunden")
         data = transcoder.read_file(cid, name)
         if data is not None:
             transcoder.touch(cid)

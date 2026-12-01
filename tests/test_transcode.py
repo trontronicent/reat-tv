@@ -289,3 +289,40 @@ def test_split_job_counts_video_segments_and_serves_the_master(tmp_path):
         assert m.read_file(CID, "seg0_00000.m4s") is None
     finally:
         m.stop_all()
+
+
+def test_stalled_job_is_detected_and_restarted(tmp_path):
+    m, procs, clock = make(tmp_path)
+    try:
+        m.ensure(CH, "cpu")
+        job = m._jobs[CID]
+        m._put(CID, job.gen, "index.m3u8", b"#EXTM3U\n#EXTINF:2,\nseg00000.ts\n")
+        assert m.is_alive(CID) is True
+        clock.t = 15
+        m.touch(CID)
+        assert m.is_alive(CID) is True
+        # No output for > stale_seconds (20s): job is deadlocked even though proc.poll() is None
+        clock.t = 25
+        m.touch(CID)
+        assert m.is_alive(CID) is False
+        m.ensure(CH, "cpu")
+        assert len(procs) == 2
+        assert procs[0].terminated is True
+        assert m.is_alive(CID) is True
+    finally:
+        m.stop_all()
+
+
+def test_reap_kills_stalled_job_even_when_touched(tmp_path):
+    m, procs, clock = make(tmp_path)
+    try:
+        m.ensure(CH, "cpu")
+        job = m._jobs[CID]
+        m._put(CID, job.gen, "index.m3u8", b"#EXTM3U\n#EXTINF:2,\nseg00000.ts\n")
+        clock.t = 25
+        m.touch(CID)  # client still polling stale playlist
+        m.reap()
+        assert procs[0].terminated is True
+        assert m.is_alive(CID) is False
+    finally:
+        m.stop_all()

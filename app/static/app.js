@@ -1238,6 +1238,7 @@ function recButtons(r) {
   const cancelable = r.status !== 'completed' && r.status !== 'failed';
   const live = r.status === 'recording' || r.status === 'remuxing';     // watch while it records (from the start)
   return (r.status === 'completed' || live ? `<button class="primary small dvrplay" data-do="play" type="button"><svg viewBox="0 0 16 16"><path d="M4 2l10 6-10 6z"/></svg>${esc(live ? t('dvr.watchLive') : t('dvr.play'))}</button>` : '') +
+    (r.status === 'completed' ? `<button class="ghost small" data-do="reanalyze" type="button" title="${esc(t('dvr.reanalyze'))}">${esc(t('dvr.reanalyze'))}</button>` : '') +
     `<button class="ghost small" data-do="del" type="button">${esc(cancelable ? t('dvr.cancel') : t('dvr.delete'))}</button>`;
 }
 function renderSeries() {
@@ -1285,7 +1286,8 @@ $('#dvrSeries').addEventListener('click', async (e) => {
     } else if (rdo) {
       const recId = rdo.closest('[data-id]').dataset.id;
       if (rdo.dataset.do === 'play') return openRecording(recId);
-      await api(`/api/dvr/recordings/${recId}`, undefined, 'DELETE');
+      if (rdo.dataset.do === 'reanalyze') await api(`/api/dvr/recordings/${recId}/detect-ads`, {});
+      else await api(`/api/dvr/recordings/${recId}`, undefined, 'DELETE');
     } else return;
   } catch (err) { say(err.message, true); }
   await loadRecordings();
@@ -1307,24 +1309,164 @@ function renderRecordings() {
   box.innerHTML = groups || `<p class="hnote">${esc(t('dvr.list.empty'))}</p>`;
 }
 let recHls = null;
+let recAds = [];
+let activeAd = null;
+let recIdleTimer = null;
+let recDragging = false;
+function fmtRecTime(sec) {
+  if (!Number.isFinite(sec) || sec < 0) return '0:00';
+  const s = Math.floor(sec), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}` : `${m}:${String(r).padStart(2, '0')}`;
+}
+function recTouchControls() {
+  const wrap = $('#recWrap'), v = $('#recVideo');
+  wrap.classList.remove('idle');
+  clearTimeout(recIdleTimer);
+  if (!v.paused && !recDragging) recIdleTimer = setTimeout(() => wrap.classList.add('idle'), 2500);
+}
+function renderRecTimeline() {
+  const adsEl = $('#recTimeAds'), dur = $('#recVideo').duration;
+  if (!recAds.length || !Number.isFinite(dur) || dur <= 0) {
+    adsEl.innerHTML = '';
+    return;
+  }
+  adsEl.innerHTML = recAds.map((a) => {
+    const left = Math.max(0, Math.min(100, (a.start / dur) * 100));
+    const width = Math.max(0.4, Math.min(100 - left, ((a.end - a.start) / dur) * 100));
+    return `<span class="rectime-ad" style="left:${left.toFixed(2)}%;width:${width.toFixed(2)}%"></span>`;
+  }).join('');
+}
+function updateRecVolUI() {
+  const v = $('#recVideo');
+  const muted = v.muted || v.volume === 0;
+  $('#recMute').classList.toggle('muted', muted);
+  $('#recVol').value = muted ? '0' : String(v.volume);
+}
+function updateRecBuf() {
+  const v = $('#recVideo'), dur = v.duration;
+  if (!Number.isFinite(dur) || dur <= 0 || !v.buffered.length) return;
+  const end = v.buffered.end(v.buffered.length - 1);
+  $('#recTimeBuf').style.width = `${Math.min(100, Math.max(0, (end / dur) * 100)).toFixed(2)}%`;
+}
+function updateSkipAd() {
+  const v = $('#recVideo');
+  const tSec = v.currentTime || 0, dur = v.duration;
+  if (Number.isFinite(dur) && dur > 0) {
+    const pct = Math.min(100, Math.max(0, (tSec / dur) * 100));
+    $('#recTimeFill').style.width = `${pct.toFixed(2)}%`;
+    $('#recTimeThumb').style.left = `${pct.toFixed(2)}%`;
+    $('#recTimeline').setAttribute('aria-valuenow', String(Math.round(pct)));
+    $('#recTime').textContent = `${fmtRecTime(tSec)} / ${fmtRecTime(dur)}`;
+  } else {
+    $('#recTime').textContent = `${fmtRecTime(tSec)} / 0:00`;
+  }
+  activeAd = recAds.find((a) => tSec >= a.start && tSec < a.end - 1) || null;
+  $('#recSkipAd').hidden = !activeAd;
+}
+function toggleRecPlay() {
+  const v = $('#recVideo');
+  if (v.paused) v.play().catch(() => {}); else v.pause();
+}
+function toggleRecFs() {
+  const wrap = $('#recWrap');
+  if (document.fullscreenElement === wrap) document.exitFullscreen().catch(() => {});
+  else wrap.requestFullscreen?.().catch(() => {});
+}
+function seekRecFromClientX(clientX) {
+  const v = $('#recVideo'), dur = v.duration;
+  if (!Number.isFinite(dur) || dur <= 0) return;
+  const r = $('#recTimeline').getBoundingClientRect();
+  const frac = Math.max(0, Math.min(1, (clientX - r.left) / r.width));
+  v.currentTime = frac * dur;
+}
+$('#recVideo').addEventListener('loadedmetadata', () => { renderRecTimeline(); updateSkipAd(); updateRecVolUI(); });
+$('#recVideo').addEventListener('durationchange', () => { renderRecTimeline(); updateSkipAd(); });
+$('#recVideo').addEventListener('timeupdate', updateSkipAd);
+$('#recVideo').addEventListener('seeked', updateSkipAd);
+$('#recVideo').addEventListener('progress', updateRecBuf);
+$('#recVideo').addEventListener('volumechange', updateRecVolUI);
+$('#recVideo').addEventListener('play', () => { $('#recPlay').classList.add('playing'); recTouchControls(); });
+$('#recVideo').addEventListener('pause', () => { $('#recPlay').classList.remove('playing'); recTouchControls(); });
+$('#recVideo').addEventListener('click', toggleRecPlay);
+$('#recVideo').addEventListener('dblclick', toggleRecFs);
+$('#recWrap').addEventListener('mousemove', recTouchControls);
+$('#recWrap').addEventListener('pointerdown', recTouchControls);
+$('#recPlay').onclick = toggleRecPlay;
+$('#recFs').onclick = toggleRecFs;
+$('#recMute').onclick = () => {
+  const v = $('#recVideo');
+  v.muted = !v.muted;
+  if (!v.muted && v.volume === 0) v.volume = 0.5;
+};
+$('#recVol').addEventListener('input', (e) => {
+  const v = $('#recVideo');
+  v.volume = Number(e.target.value);
+  v.muted = v.volume === 0;
+});
+$('#recTimeline').addEventListener('pointerdown', (e) => {
+  recDragging = true;
+  $('#recTimeline').classList.add('dragging');
+  $('#recTimeline').setPointerCapture(e.pointerId);
+  seekRecFromClientX(e.clientX);
+  recTouchControls();
+});
+$('#recTimeline').addEventListener('pointermove', (e) => {
+  const dur = $('#recVideo').duration, r = $('#recTimeline').getBoundingClientRect();
+  const frac = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+  if (Number.isFinite(dur) && dur > 0) {
+    const tip = $('#recTimeTip');
+    tip.hidden = false;
+    tip.style.left = `${(frac * 100).toFixed(2)}%`;
+    tip.textContent = fmtRecTime(frac * dur);
+  }
+  if (recDragging) seekRecFromClientX(e.clientX);
+});
+$('#recTimeline').addEventListener('pointerup', (e) => {
+  if (!recDragging) return;
+  recDragging = false;
+  $('#recTimeline').classList.remove('dragging');
+  $('#recTimeline').releasePointerCapture(e.pointerId);
+  recTouchControls();
+});
+$('#recTimeline').addEventListener('pointerleave', () => { $('#recTimeTip').hidden = true; });
+$('#recSkipAd').onclick = () => {
+  if (!activeAd) return;
+  $('#recVideo').currentTime = activeAd.end;
+  activeAd = null;
+  $('#recSkipAd').hidden = true;
+};
 function openRecording(id) {
   const r = recordings.find((x) => x.id === id);
   if (!r) return;
   if (r.status === 'recording' || r.status === 'remuxing') return openLiveRecording(r);
+  recAds = Array.isArray(r.ads) ? r.ads : [];
+  activeAd = null;
+  $('#recSkipAd').hidden = true;
+  $('#recTimeFill').style.width = '0%';
+  $('#recTimeThumb').style.left = '0%';
+  $('#recTimeBuf').style.width = '0%';
+  renderRecTimeline();
+  updateRecVolUI();
   const url = `/recordings/${encodeURIComponent(id)}.mp4`;
   $('#recDlgTitle').textContent = r.series_id ? [r.title, epLabel(r), r.sub_title].filter(Boolean).join(' · ') : r.title;
   $('#recVideo').src = url;
   $('#recDownload').href = url;
   $('#recDlg').showModal();
+  recTouchControls();
   $('#recVideo').play().catch(() => {});
 }
 /** A running recording: its HLS event playlist, from the start, seekable up to now (hls.js, or native in Safari). */
 function openLiveRecording(r) {
+  recAds = [];
+  activeAd = null;
+  $('#recSkipAd').hidden = true;
+  $('#recTimeAds').innerHTML = '';
   const url = `/recordings/${encodeURIComponent(r.id)}/live.m3u8`;
   const v = $('#recVideo');
   $('#recDlgTitle').textContent = (r.series_id ? [r.title, epLabel(r), r.sub_title].filter(Boolean).join(' · ') : r.title) + ' · ' + t('dvr.status.recording');
   $('#recDownload').removeAttribute('href');
   $('#recDlg').showModal();
+  recTouchControls();
   if (window.Hls && Hls.isSupported()) {
     recHls = new Hls({ startPosition: 0 });
     recHls.on(Hls.Events.ERROR, (_e, d) => { if (d.fatal) say(t('dvr.liveFailed'), true); });
@@ -1338,20 +1480,54 @@ function openLiveRecording(r) {
 function stopRecHls() { if (recHls) { recHls.destroy(); recHls = null; } }
 function closeRecording() {
   stopRecHls();
+  clearTimeout(recIdleTimer);
+  recAds = [];
+  activeAd = null;
+  $('#recSkipAd').hidden = true;
+  $('#recTimeAds').innerHTML = '';
+  if (document.fullscreenElement === $('#recWrap')) document.exitFullscreen().catch(() => {});
   const v = $('#recVideo');
   v.pause(); v.removeAttribute('src'); v.load();
   if ($('#recDlg').open) $('#recDlg').close();
 }
 $('#recDlgClose').onclick = closeRecording;
-$('#recDlg').addEventListener('close', () => { stopRecHls(); const v = $('#recVideo'); v.pause(); v.removeAttribute('src'); v.load(); });
+$('#recDlg').addEventListener('close', () => { clearTimeout(recIdleTimer); stopRecHls(); const v = $('#recVideo'); v.pause(); v.removeAttribute('src'); v.load(); });
 $('#recDlg').addEventListener('click', (e) => { if (e.target === $('#recDlg')) closeRecording(); });
 $('#dvrList').addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-do]');
   if (!btn) return;
   const id = btn.closest('.dvrrow').dataset.id;
   if (btn.dataset.do === 'play') return openRecording(id);
-  try { await api(`/api/dvr/recordings/${id}`, undefined, 'DELETE'); } catch (err) { say(err.message, true); }
+  try {
+    if (btn.dataset.do === 'reanalyze') await api(`/api/dvr/recordings/${id}/detect-ads`, {});
+    else await api(`/api/dvr/recordings/${id}`, undefined, 'DELETE');
+  } catch (err) { say(err.message, true); }
   await loadRecordings();
+});
+document.addEventListener('keydown', (e) => {
+  if (!$('#recDlg').open) return;
+  const v = $('#recVideo');
+  if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+    e.preventDefault();
+    v.muted = false;
+    v.volume = Math.max(0, Math.min(1, +(v.volume + (e.key === 'ArrowUp' ? 0.05 : -0.05)).toFixed(2)));
+    recTouchControls();
+  } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    e.preventDefault();
+    if (Number.isFinite(v.duration)) v.currentTime = Math.max(0, Math.min(v.duration, v.currentTime + (e.key === 'ArrowRight' ? 10 : -10)));
+    recTouchControls();
+  } else if (e.key === ' ' || e.key === 'k') {
+    if (document.activeElement?.tagName === 'BUTTON') return;
+    e.preventDefault();
+    toggleRecPlay();
+  } else if (e.key === 'm' || e.key === 'M') {
+    e.preventDefault();
+    v.muted = !v.muted;
+    recTouchControls();
+  } else if (e.key === 'f' || e.key === 'F') {
+    e.preventDefault();
+    toggleRecFs();
+  }
 });
 $('#dvrForm').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -1374,6 +1550,7 @@ $('#dvrSettingsSave').onclick = async () => {
       dvr_dir: $('#dvrDir').value,
       pad_start_min: $('#dvrSetPadStart').value === '' ? null : Number($('#dvrSetPadStart').value),
       pad_end_min: $('#dvrSetPadEnd').value === '' ? null : Number($('#dvrSetPadEnd').value),
+      detect_ads: $('#dvrDetectAds').checked,
     });
     renderDvrSettings();
     say(t('dvr.settings.saved'));

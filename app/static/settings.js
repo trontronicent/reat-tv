@@ -424,6 +424,7 @@ function renderDvrSettings() {
   $('#dvrDir').value = dvrSettings.dvr_dir;
   $('#dvrSetPadStart').value = dvrSettings.pad_start_min;
   $('#dvrSetPadEnd').value = dvrSettings.pad_end_min;
+  $('#dvrDetectAds').checked = dvrSettings.detect_ads !== false;
   $('#dvrPadStart').placeholder = String(dvrSettings.pad_start_min);
   $('#dvrPadEnd').placeholder = String(dvrSettings.pad_end_min);
 }

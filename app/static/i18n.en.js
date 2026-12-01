@@ -526,6 +526,9 @@ I18N.en = {
   'dvr.settings.dir': 'Storage path',
   'dvr.settings.padStart': 'Default lead time (min)',
   'dvr.settings.padEnd': 'Default trail time (min)',
+  'dvr.settings.detectAds': 'Detect commercials after recording',
+  'dvr.skipAd': 'Skip Ad ▶▶',
+  'dvr.reanalyze': 'Re-analyze ads',
   'dvr.settings.save': 'Save',
   'dvr.settings.saved': 'Saved.',
 };

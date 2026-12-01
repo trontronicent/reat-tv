@@ -113,7 +113,7 @@ def start_background(c: Core) -> None:
     bg.every(3600, epg_loop)
     bg.every(60, link_loop)
     bg.every(10, dvr_loop, first_pause=True)
-    bg.every(60, series_loop, first_pause=True)
+    bg.every(60, series_loop)
     bg.spawn(asyncio.to_thread(c.planner.encoders))
     bg.spawn(check_model())
 

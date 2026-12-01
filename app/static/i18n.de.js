@@ -526,6 +526,9 @@ I18N.de = {
   'dvr.settings.dir': 'Speicherpfad',
   'dvr.settings.padStart': 'Standard-Vorlauf (Min.)',
   'dvr.settings.padEnd': 'Standard-Nachlauf (Min.)',
+  'dvr.settings.detectAds': 'Werbung nach Aufnahme erkennen',
+  'dvr.skipAd': 'Werbung überspringen ▶▶',
+  'dvr.reanalyze': 'Werbung neu erkennen',
   'dvr.settings.save': 'Speichern',
   'dvr.settings.saved': 'Gespeichert.',
 };

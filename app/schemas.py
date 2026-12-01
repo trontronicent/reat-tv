@@ -127,3 +127,4 @@ class DvrSettingsBody(BaseModel):
     dvr_dir: str | None = None
     pad_start_min: int | None = None
     pad_end_min: int | None = None
+    detect_ads: bool | None = None

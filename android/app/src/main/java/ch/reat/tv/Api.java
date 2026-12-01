@@ -127,6 +127,11 @@ public final class Api {
         return p;
     }
 
+    /** GET /api/dvr/recordings/{id} */
+    public static Recording recording(String base, String id) throws IOException, JSONException {
+        return Recording.from(new JSONObject(get(base + "/api/dvr/recordings/" + Uri.encode(id), 5000, 10000)));
+    }
+
     /** GET /api/dvr/recordings */
     public static List<Recording> recordings(String base) throws IOException, JSONException {
         JSONArray arr = new JSONArray(get(base + "/api/dvr/recordings", 5000, 15000));
@@ -278,12 +283,17 @@ public final class Api {
         }
     }
 
+    public static final class AdBreak {
+        public long startMs, endMs;
+    }
+
     public static final class Recording {
         public String id, channelId, channelName, title, status, error;
         public long start, stop;
         // series recordings (app/series.py on the server); seriesId empty for single recordings
         public String seriesId = "", seriesTitle = "", subTitle = "", epLabel = "", desc = "", icon = "";
         public int season = -1, episode = -1;      // -1 = unknown
+        public List<AdBreak> ads = new ArrayList<>();
 
         public boolean playable() {
             return "completed".equals(status) || live();
@@ -312,6 +322,17 @@ public final class Api {
             r.icon = o.isNull("icon") ? "" : o.optString("icon", "");
             r.season = o.isNull("season") ? -1 : o.optInt("season", -1);
             r.episode = o.isNull("episode") ? -1 : o.optInt("episode", -1);
+            JSONArray adsArr = o.optJSONArray("ads");
+            if (adsArr != null) {
+                for (int i = 0; i < adsArr.length(); i++) {
+                    JSONObject a = adsArr.optJSONObject(i);
+                    if (a == null) continue;
+                    AdBreak b = new AdBreak();
+                    b.startMs = Math.round(a.optDouble("start", 0) * 1000.0);
+                    b.endMs = Math.round(a.optDouble("end", 0) * 1000.0);
+                    if (b.endMs > b.startMs) r.ads.add(b);
+                }
+            }
             return r;
         }
     }

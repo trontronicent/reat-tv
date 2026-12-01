@@ -38,6 +38,9 @@ import androidx.media3.ui.PlayerView;
 import java.io.IOException;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Full-screen live player (Media3/ExoPlayer) for /stream/{id}.m3u8?t=box. Up/Down (and CH+/CH-) switch channels
@@ -51,6 +54,7 @@ public class PlayerActivity extends Activity {
     private static final String TAG = "ReatTV";
     private static final long ZAP_DELAY_MS = 700;
     private static final long INFO_MS = 5000;
+    private static final long EPG_REFRESH_MS = 60_000;
     /**
      * Buffer before playback starts. The server answers the first playlist only once 3 segments (6 s) exist and
      * starts the player 6 s behind live (#EXT-X-START), so up to 6 s are downloadable at once: waiting for 4.5 s
@@ -60,6 +64,7 @@ public class PlayerActivity extends Activity {
     private static final int START_BUFFER_MS = 4500;
 
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService epgIo = Executors.newSingleThreadExecutor();
     private ExoPlayer player;
     private PlayerView playerView;
     private ProgressBar spinner, infoProgress;
@@ -73,6 +78,8 @@ public class PlayerActivity extends Activity {
     /** Server gone (restart, Wi-Fi): retry for Reconnect.WINDOW_MS, then wait for OK. */
     private final Reconnect reconnect = new Reconnect();
     private boolean gaveUp;
+    private long lastEpgRefreshMs;
+    private boolean epgRefreshing;
 
     // ---- stats of the current channel
     private String statCh = "";
@@ -154,6 +161,7 @@ public class PlayerActivity extends Activity {
         createPlayer();
         play(index);
         main.post(ticker);
+        refreshEpgIfStale(null, Fmt.nowSec());
     }
 
     @Override
@@ -165,6 +173,12 @@ public class PlayerActivity extends Activity {
             player.release();
             player = null;
         }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        epgIo.shutdownNow();
     }
 
     // ---- player
@@ -295,30 +309,71 @@ public class PlayerActivity extends Activity {
         List<Api.Channel> list = chans();
         if (i < 0 || i >= list.size()) return;
         Api.Channel c = list.get(i);
+        renderInfo(i);
+        infoBar.setVisibility(View.VISIBLE);
+        main.removeCallbacks(hideInfo);
+        main.postDelayed(hideInfo, INFO_MS);
+        refreshEpgIfStale(Repo.now.get(c.id), Fmt.nowSec());
+    }
+
+    private void renderInfo(int i) {
+        List<Api.Channel> list = chans();
+        if (i < 0 || i >= list.size()) return;
+        Api.Channel c = list.get(i);
         infoNum.setText(Fmt.num(i));
         infoName.setText(c.name);
         infoClock.setText(Fmt.clock());
         LogoLoader.load(infoLogo, c.logo);
         Api.NowNext nn = Repo.now.get(c.id);
         long now = Fmt.nowSec();
-        if (nn != null && nn.now != null) {
-            infoNow.setText(Fmt.range(nn.now) + "  " + nn.now.title);
-            int pr = nn.now.progress(now);
+        Api.Programme cur = nn != null ? nn.now : null;
+        Api.Programme nxt = nn != null ? nn.next : null;
+        if (cur != null && cur.stop > 0 && cur.stop <= now) {
+            if (nxt != null && nxt.start <= now && (nxt.stop == 0 || nxt.stop > now)) {
+                cur = nxt;
+                nxt = null;
+            } else {
+                cur = null;
+            }
+        }
+        if (cur != null) {
+            infoNow.setText(Fmt.range(cur) + "  " + cur.title);
+            int pr = cur.progress(now);
             infoProgress.setVisibility(pr >= 0 ? View.VISIBLE : View.INVISIBLE);
             infoProgress.setProgress(Math.max(pr, 0));
         } else {
             infoNow.setText(R.string.no_epg);
             infoProgress.setVisibility(View.INVISIBLE);
         }
-        if (nn != null && nn.next != null) {
+        if (nxt != null) {
             infoNext.setVisibility(View.VISIBLE);
-            infoNext.setText(getString(R.string.next_title, Fmt.hm(nn.next.start) + "  " + nn.next.title));
+            infoNext.setText(getString(R.string.next_title, Fmt.hm(nxt.start) + "  " + nxt.title));
         } else {
             infoNext.setVisibility(View.GONE);
         }
-        infoBar.setVisibility(View.VISIBLE);
-        main.removeCallbacks(hideInfo);
-        main.postDelayed(hideInfo, INFO_MS);
+    }
+
+    private void refreshEpgIfStale(Api.NowNext current, long nowSec) {
+        String base = Repo.base;
+        if (base == null || epgRefreshing) return;
+        boolean expired = current == null || current.now == null
+                || (current.now.stop > 0 && current.now.stop <= nowSec);
+        if (!expired && SystemClock.elapsedRealtime() - lastEpgRefreshMs < EPG_REFRESH_MS) return;
+        epgRefreshing = true;
+        epgIo.execute(() -> {
+            try {
+                Map<String, Api.NowNext> fresh = Api.epgNow(base);
+                main.post(() -> {
+                    epgRefreshing = false;
+                    lastEpgRefreshMs = SystemClock.elapsedRealtime();
+                    Repo.now = fresh;
+                    if (infoBar.getVisibility() == View.VISIBLE) renderInfo(pendingIndex);
+                });
+            } catch (Exception e) {
+                Log.w(TAG, "epg refresh failed: " + e);
+                main.post(() -> epgRefreshing = false);
+            }
+        });
     }
 
     private void toggleInfo() {

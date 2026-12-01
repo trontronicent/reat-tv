@@ -20,7 +20,7 @@ import uuid
 from collections import defaultdict
 
 from app import episodes as ep
-from app.dvr import new_recording
+from app.dvr import DEFAULT_PAD_MIN, new_recording
 
 log = logging.getLogger("dvr")
 
@@ -222,7 +222,7 @@ class SeriesPlanner:
     def run(self) -> int:
         """-> number of recordings scheduled."""
         now = int(self._clock())
-        pad = (self.store.get_setting("dvr_pad_start_min", 0), self.store.get_setting("dvr_pad_end_min", 0))
+        pad = (self.store.get_setting("dvr_pad_start_min", DEFAULT_PAD_MIN), self.store.get_setting("dvr_pad_end_min", DEFAULT_PAD_MIN))
         added = 0
         for rule in self.store.series_rules():
             try:
@@ -248,6 +248,11 @@ class SeriesPlanner:
             log.info("series %s: scheduled %s %s at %s", rule["title"], rec.get("ep_label") or "?",
                      rec.get("sub_title") or "", rec["start"])
             self.store.add_recording(rec)
+            recs.append(rec)
+        cur_rule = {**rule, **rule_changes} if rule_changes else rule
+        for rec_id in redundant_scheduled(cur_rule, recs):
+            log.info("series %s: cancelling duplicate scheduled %s", rule["title"], rec_id)
+            self.dvr.cancel(rec_id)
         for rec_id in keep_last(rule, recs):
             log.info("series %s: deleting %s (keeps the newest %d)", rule["title"], rec_id, rule["keep"])
             self.dvr.cancel(rec_id)
@@ -268,6 +273,24 @@ class SeriesPlanner:
                 if ep.strong({k}):
                     have.setdefault(k, {"label": rec.get("ep_label", ""), "rec": rec["id"], "at": int(self._clock())})
             self.store.update_series(rule["id"], have=have)
+
+
+def redundant_scheduled(rule: dict, recordings: list[dict]) -> list[str]:
+    """Ids of `scheduled` recordings whose episode is already in `have` or covered by an earlier active recording."""
+    by_rec: dict[str, set[str]] = defaultdict(set)
+    for k, v in (rule.get("have") or {}).items():
+        by_rec[v.get("rec") or k].update({k, *([v["sub"]] if v.get("sub") else [])})
+    owners: list[set[str]] = list(by_rec.values())
+    live = sorted((r for r in recordings if r.get("status") in ACTIVE),
+                  key=lambda r: (r["start"], 0 if r.get("status") != "scheduled" else 1))
+    cancel: list[str] = []
+    for r in live:
+        keys = set(r.get("ep_keys") or [])
+        if r.get("status") == "scheduled" and any(same_episode(keys, o) for o in owners):
+            cancel.append(r["id"])
+        else:
+            owners.append(keys)
+    return cancel
 
 
 def keep_last(rule: dict, recordings: list[dict]) -> list[str]:

@@ -17,6 +17,11 @@ import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.ui.PlayerView;
 
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
 /**
  * Plays a finished recording (/recordings/{id}.mp4, seekable via range requests). D-pad: Left/Right seek 10 s
  * (held: faster), Rewind/Fast-forward 1 min, OK or Play/Pause pauses, Back returns. Resumes where it was left.
@@ -28,11 +33,22 @@ public class VodActivity extends Activity {
 
     private ExoPlayer player;
     private PlayerView view;
-    private TextView message;
+    private TextView message, skipAd;
+    private AdTimeOverlay adOverlay;
     private String id;
     private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Reconnect reconnect = new Reconnect();
     private boolean gaveUp;
+    private List<Api.AdBreak> ads = Collections.emptyList();
+    private Api.AdBreak activeAd;
+    private final Runnable adTicker = new Runnable() {
+        @Override
+        public void run() {
+            updateSkipAd();
+            main.postDelayed(this, 500);
+        }
+    };
     private final Runnable retry = () -> {
         if (player != null) {
             Log.i(TAG, "VOD reconnect attempt=" + reconnect.attempt());
@@ -47,6 +63,9 @@ public class VodActivity extends Activity {
         setContentView(R.layout.activity_vod);
         view = findViewById(R.id.player_view);
         message = findViewById(R.id.message);
+        skipAd = findViewById(R.id.skip_ad);
+        adOverlay = view.findViewById(R.id.ad_time_overlay);
+        skipAd.setOnClickListener(v -> skipCurrentAd());
         id = getIntent().getStringExtra(EXTRA_ID);
         ((TextView) findViewById(R.id.vod_title)).setText(getIntent().getStringExtra(EXTRA_TITLE));
         ((TextView) findViewById(R.id.vod_sub)).setText(getIntent().getStringExtra(EXTRA_SUB));
@@ -93,6 +112,7 @@ public class VodActivity extends Activity {
                     message.setVisibility(View.GONE);
                     reconnect.reset();
                     gaveUp = false;
+                    if (adOverlay != null) adOverlay.setAds(ads, player.getDuration());
                 }
                 if (state == Player.STATE_ENDED) Repo.saveResume(VodActivity.this, id, 0);
             }
@@ -105,11 +125,16 @@ public class VodActivity extends Activity {
         player.setMediaItem(MediaItem.fromUri(url), live ? 0 : Repo.resume(this, id));
         player.prepare();
         player.setPlayWhenReady(true);
+        if (!live) {
+            loadAds();
+            main.post(adTicker);
+        }
     }
 
     @Override
     protected void onStop() {
         super.onStop();
+        main.removeCallbacks(adTicker);
         main.removeCallbacks(retry);
         reconnect.reset();
         gaveUp = false;
@@ -120,6 +145,12 @@ public class VodActivity extends Activity {
             player.release();
             player = null;
         }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        io.shutdownNow();
     }
 
     @Override
@@ -141,6 +172,11 @@ public class VodActivity extends Activity {
                 return true;
             case KeyEvent.KEYCODE_DPAD_CENTER:
             case KeyEvent.KEYCODE_ENTER:
+                if (activeAd != null && !gaveUp) {
+                    skipCurrentAd();
+                    return true;
+                }
+                // fall through
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
             case KeyEvent.KEYCODE_SPACE:
                 if (gaveUp) {                       // the retry window is over: OK tries again
@@ -177,5 +213,48 @@ public class VodActivity extends Activity {
         if (dur > 0) to = Math.min(to, dur - 1000);
         player.seekTo(to);
         view.showController();
+        updateSkipAd();
+    }
+
+    private void loadAds() {
+        String base = Repo.base, recId = id;
+        if (base == null || recId == null) return;
+        io.execute(() -> {
+            try {
+                Api.Recording r = Api.recording(base, recId);
+                main.post(() -> {
+                    ads = r.ads;
+                    if (adOverlay != null && player != null) adOverlay.setAds(ads, player.getDuration());
+                    updateSkipAd();
+                });
+            } catch (Exception e) {
+                Log.w(TAG, "ads fetch failed: " + e);
+            }
+        });
+    }
+
+    private void updateSkipAd() {
+        if (player == null || ads.isEmpty()) {
+            activeAd = null;
+            skipAd.setVisibility(View.GONE);
+            return;
+        }
+        long pos = player.getCurrentPosition();
+        Api.AdBreak found = null;
+        for (Api.AdBreak a : ads) {
+            if (pos >= a.startMs && pos < a.endMs - 1000) {
+                found = a;
+                break;
+            }
+        }
+        activeAd = found;
+        skipAd.setVisibility(found != null ? View.VISIBLE : View.GONE);
+    }
+
+    private void skipCurrentAd() {
+        if (player == null || activeAd == null) return;
+        player.seekTo(activeAd.endMs);
+        activeAd = null;
+        skipAd.setVisibility(View.GONE);
     }
 }

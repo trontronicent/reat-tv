@@ -77,6 +77,19 @@ def test_completed_counts_as_have_also_after_deletion_and_short_one_does_not():
     assert len(run(rule(), progs, [short])[0]) == 1
 
 
+def test_redundant_scheduled_cancels_duplicates_from_have_or_earlier_airing():
+    from app.series import redundant_scheduled
+
+    r = rule()
+    r["have"] = {"num:5:1:0": {"label": "S05E01", "rec": "done1", "at": NOW, "sub": "sub:exodus"}}
+    recs = [
+        {"id": "dup_have", "status": "scheduled", "start": NOW + 3600, "ep_keys": ["num:5:1:0", "sub:exodus"]},
+        {"id": "first_s5e2", "status": "scheduled", "start": NOW + 7200, "ep_keys": ["num:5:2:0", "sub:todfeinde"]},
+        {"id": "dup_s5e2", "status": "scheduled", "start": NOW + 14400, "ep_keys": ["num:5:2:0", "sub:todfeinde"]},
+    ]
+    assert redundant_scheduled(r, recs) == ["dup_have", "dup_s5e2"]
+
+
 def test_shifted_start_moves_scheduled_and_extends_running():
     progs = [prog(1, sub="Kristalle glänzen ewig", season=2, episode=20)]
     new, _, _ = run(rule(), progs, [])

@@ -17,11 +17,14 @@ from pathlib import Path
 
 import httpx
 
+from app import comskip
+
 log = logging.getLogger("dvr")
 
 WARMUP_SECONDS = 60          # the relay must be past its slate/ramp-up phase at least this long before recording starts
 MIN_OUTPUT_BYTES = 100_000   # a remuxed file smaller than this means the source never really delivered anything
 STOP_TIMEOUT = 10            # seconds to let ffmpeg end gracefully before killing it
+DEFAULT_PAD_MIN = 5          # default pre/post padding (minutes) for scheduled recordings
 REMUX_TIMEOUT = 120
 MAX_RESTARTS = 5             # how often a dead recording ffmpeg is restarted (into a new part file) before giving up
 LIVE_SEGMENT_S = 4           # HLS segment length of the "watch while recording" copy
@@ -89,6 +92,8 @@ class DvrScheduler:
         self._procs: dict[str, object] = {}     # recording id -> ffmpeg process handle, while "recording"
         self._logs: dict[str, object] = {}      # recording id -> open ffmpeg stderr log file
         self._restarts: dict[str, int] = {}     # recording id -> how often its ffmpeg was restarted
+        self._ad_lock = asyncio.Lock()
+        self._ad_tasks: set[asyncio.Task] = set()
 
     def _stream_url(self, channel_id: str) -> str:
         return f"http://127.0.0.1:{self.settings.app_port}/stream/{channel_id}.m3u8"
@@ -223,6 +228,9 @@ class DvrScheduler:
 
     async def tick(self) -> None:
         now = int(self._clock())
+        if not getattr(self, "_ads_backfilled", False):
+            self._ads_backfilled = True
+            self.backfill_ads()
         if now - getattr(self, "_cleaned", 0) > 600:
             self._cleaned = now
             await asyncio.to_thread(self._clean_live, now)
@@ -253,7 +261,53 @@ class DvrScheduler:
                 self._restarts.pop(rec["id"], None)
                 self.store.update_recording(rec["id"], status="remuxing")
                 status, path, error = await asyncio.to_thread(self._remux, rec)
-                self.store.update_recording(rec["id"], status=status, file_path=path, error=error)
+                if status == "completed" and path and self.store.get_setting("dvr_detect_ads", True):
+                    self.store.update_recording(rec["id"], status=status, file_path=path, error=error, ads_status="pending")
+                    self.schedule_ad_detection(rec["id"])
+                else:
+                    self.store.update_recording(rec["id"], status=status, file_path=path, error=error)
+
+    def backfill_ads(self) -> None:
+        """Resume pending/interrupted ad scans on startup when enabled."""
+        if not self.store.get_setting("dvr_detect_ads", True):
+            return
+        for rec in self.store.recordings():
+            if rec.get("status") == "completed" and rec.get("file_path") and rec.get("ads_status") in (None, "", "pending", "running"):
+                self.store.update_recording(rec["id"], ads_status="pending")
+                self.schedule_ad_detection(rec["id"])
+
+    async def detect_ads_for(self, rec_id: str, *, background: bool = True) -> list[dict]:
+        """Run commercial detection in the background for a completed recording."""
+        rec = self.store.get_recording(rec_id)
+        if not rec or rec.get("status") != "completed" or not rec.get("file_path"):
+            return []
+        if not Path(rec["file_path"]).is_file():
+            log.warning("DVR %s: ad detection skipped (file missing: %s)", rec_id, rec["file_path"])
+            self.store.update_recording(rec_id, ads_status="failed")
+            return []
+        try:
+            async with self._ad_lock:
+                self.store.update_recording(rec_id, ads_status="running")
+                t0 = time.monotonic()
+                log.info("DVR %s: starting ad detection (%s, %s)", rec_id,
+                         rec.get("sub_title") or rec.get("title") or "", "bg" if background else "manual")
+                ads = await asyncio.to_thread(comskip.detect_ads, self.settings.ffmpeg, rec["file_path"],
+                                              run=self._run, background=background)
+                elapsed = time.monotonic() - t0
+            self.store.update_recording(rec_id, ads_status="done", ads=ads)
+            log.info("DVR %s: ad detection done in %.1fs (%d ad break(s))", rec_id, elapsed, len(ads))
+            return ads
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.warning("DVR %s: ad detection failed: %s", rec_id, e)
+            self.store.update_recording(rec_id, ads_status="failed")
+            return []
+
+    def schedule_ad_detection(self, rec_id: str, *, background: bool = True) -> None:
+        task = asyncio.create_task(self.detect_ads_for(rec_id, background=background))
+        self._ad_tasks.add(task)
+        task.add_done_callback(self._ad_tasks.discard)
 
     def cancel(self, rec_id: str) -> bool:
         """Stop/remove a recording, whatever state it's in. True if it existed."""
@@ -269,5 +323,7 @@ class DvrScheduler:
         return True
 
     def shutdown(self) -> None:
+        for t in list(self._ad_tasks):
+            t.cancel()
         for rec_id in list(self._procs):
             self._stop_recording(rec_id)
