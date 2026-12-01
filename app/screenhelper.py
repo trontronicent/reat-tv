@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -26,6 +27,8 @@ CHUNK_S = 0.02                 # the pacer feeds ffmpeg 20 ms of audio at a time
 MAX_AUDIO_BACKLOG_S = 0.25     # more captured audio than this waiting: drop the oldest (keeps the sound in sync)
 WIDTH, HEIGHT, FPS = 1920, 1080, 60   # what the TV behind the box supports at most (its HDMI modes)
 VIDEO_BITRATE = "12M"
+STALL_S = 15       # no stream data for this long: end it (ffmpeg stalled, e.g. 2026-12-01 held the lock for 3 h)
+TAKEOVER_S = 5     # a new viewer may replace a stream that delivered nothing for this long
 
 ROOT = Path(__file__).resolve().parent.parent
 log = logging.getLogger("screen")
@@ -134,8 +137,49 @@ class Audio:
             self._pa.terminate()
 
 
+class _Live:
+    """The running stream: when it last delivered data, and how to end it from outside (watchdog, takeover)."""
+
+    def __init__(self, handler: BaseHTTPRequestHandler, stop: threading.Event):
+        self.handler = handler
+        self.stop = stop
+        self.proc: subprocess.Popen | None = None
+        self.last = time.monotonic()
+        self.done = False
+
+    def abort(self) -> None:
+        # Ending the audio makes ffmpeg finish on its own (see the clean-exit note below); shutting the socket
+        # unblocks a write to a viewer that vanished without closing.
+        self.stop.set()
+        if self.proc:
+            try:
+                self.proc.stdin.close()
+            except OSError:
+                pass
+        try:
+            self.handler.connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        if self.proc:
+            # A stalled ffmpeg may ignore the audio EOF and leave the reader blocked: kill it as a last resort.
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                log.warning("ffmpeg ignored the end of audio: killing it")
+                self.proc.kill()
+
+    def watch(self) -> None:
+        while not self.done:
+            time.sleep(1)
+            if not self.done and time.monotonic() - self.last > STALL_S:
+                log.warning("no data for %.0f s: ending the stream", time.monotonic() - self.last)
+                self.abort()
+                return
+
+
 class Handler(BaseHTTPRequestHandler):
     busy = threading.Lock()
+    current: _Live | None = None
     ffmpeg = ""
 
     def log_message(self, fmt, *args):
@@ -158,18 +202,31 @@ class Handler(BaseHTTPRequestHandler):
 
     def _stream(self) -> None:
         if not Handler.busy.acquire(blocking=False):
-            self._reply(409, "Der PC-Bildschirm wird schon auf einem anderen Gerät gezeigt".encode(), "text/plain; charset=utf-8")
-            return
+            # A stream that delivered nothing for a while is a dead one (ffmpeg stalled, or the viewer vanished
+            # without closing): end it and take over instead of locking everyone out until it times out on its own.
+            cur = Handler.current
+            if cur is None or time.monotonic() - cur.last < TAKEOVER_S:
+                self._reply(409, "Der PC-Bildschirm wird schon auf einem anderen Gerät gezeigt".encode(), "text/plain; charset=utf-8")
+                return
+            log.warning("stale stream (%.0f s without data): taking over", time.monotonic() - cur.last)
+            cur.abort()
+            if not Handler.busy.acquire(timeout=10):
+                self._reply(409, "Der PC-Bildschirm wird schon auf einem anderen Gerät gezeigt".encode(), "text/plain; charset=utf-8")
+                return
         audio = proc = None
         stop = threading.Event()
         sent = 0
         t0 = time.monotonic()
+        live = _Live(self, stop)
+        Handler.current = live
+        threading.Thread(target=live.watch, daemon=True).start()
         try:
             audio = Audio()
             proc = subprocess.Popen(ffmpeg_args(Handler.ffmpeg, audio.channels) if audio.rate == RATE else
                                     _resampled(ffmpeg_args(Handler.ffmpeg, audio.channels), audio.rate),
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            live.proc = proc
             log.info("viewer %s connected (audio: %s, %d ch)", self.client_address[0], audio.name, audio.channels)
             threading.Thread(target=audio.pump, args=(proc.stdin, stop), daemon=True).start()
             threading.Thread(target=_log_stderr, args=(proc,), daemon=True).start()
@@ -185,7 +242,8 @@ class Handler(BaseHTTPRequestHandler):
                     break
                 self.wfile.write(data)
                 sent += len(data)
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                live.last = time.monotonic()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError, ValueError):
             pass
         except Exception:
             log.exception("screen stream failed")
@@ -205,6 +263,9 @@ class Handler(BaseHTTPRequestHandler):
                     proc.wait()
             if audio:
                 audio.close()
+            live.done = True
+            if Handler.current is live:
+                Handler.current = None
             Handler.busy.release()
             log.info("viewer %s gone after %.0f s, %.1f MB", self.client_address[0], time.monotonic() - t0, sent / 1e6)
 
