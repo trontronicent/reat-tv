@@ -183,6 +183,6 @@ class FakeRun:
 
     def __call__(self, cmd, **kwargs):
         self.calls.append(cmd)
-        if self.returncode == 0:
+        if self.returncode == 0 and cmd and cmd[-1] != "-":
             Path(cmd[-1]).write_bytes(b"0" * self.out_size)
         return SimpleNamespace(returncode=self.returncode, stdout=b"", stderr=self.stderr)
