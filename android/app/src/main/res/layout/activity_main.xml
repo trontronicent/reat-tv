@@ -92,9 +92,9 @@
                     android:text="@string/tab_screen" />
 
                 <TextView
-                    android:id="@+id/btn_server"
+                    android:id="@+id/btn_settings"
                     style="@style/TabButton"
-                    android:text="@string/server" />
+                    android:text="@string/settings" />
             </LinearLayout>
         </HorizontalScrollView>
 

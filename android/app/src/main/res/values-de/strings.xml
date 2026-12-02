@@ -76,4 +76,11 @@
     <string name="rec_not_ready">Diese Aufnahme ist noch nicht fertig.</string>
     <string name="vod_hint">◀▶ spulen · OK Pause · Zurück Liste</string>
     <string name="skip_ad">Werbung überspringen  ▶▶</string>
+    <string name="settings">Einstellungen</string>
+    <string name="dlg_settings_title">Einstellungen</string>
+    <string name="settings_lang">Sprache: %1$s</string>
+    <string name="settings_lang_title">Sprache wählen</string>
+    <string name="lang_auto">Automatisch (%1$s)</string>
+    <string name="settings_server">Server (%1$s)</string>
+    <string name="settings_server_none">nicht verbunden</string>
 </resources>

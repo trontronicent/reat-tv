@@ -2,6 +2,7 @@ package ch.reat.tv;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.os.Bundle;
@@ -33,7 +34,7 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
     private final ExecutorService epgIo = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
 
-    private TextView status, message, clock, tabFav, tabAll, tabGuide, tabRec, btnServer;
+    private TextView status, message, clock, tabFav, tabAll, tabGuide, tabRec, btnSettings;
     private TextView detailName, detailNow, detailDesc;
     private ImageView detailLogo;
     private LinearLayout detail, epgRows, content, header;
@@ -66,6 +67,11 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
     };
 
     @Override
+    protected void attachBaseContext(Context newBase) {
+        super.attachBaseContext(Repo.wrapLocale(newBase));
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
@@ -80,7 +86,7 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
         findViewById(R.id.tab_screen).setOnClickListener(v -> {
             if (Repo.base != null) startActivity(new Intent(this, ScreenActivity.class));
         });
-        btnServer = findViewById(R.id.btn_server);
+        btnSettings = findViewById(R.id.btn_settings);
         content = findViewById(R.id.content);
         header = findViewById(R.id.header);
         tabScroll = findViewById(R.id.tab_scroll);
@@ -104,7 +110,7 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
         tabRec.setOnClickListener(v -> {
             if (loaded) startActivity(new Intent(this, RecordingsActivity.class));
         });
-        btnServer.setOnClickListener(v -> showServerDialog(null));
+        btnSettings.setOnClickListener(v -> showSettingsDialog());
         applyOrientation();
         updateTabs();
         content.setVisibility(View.INVISIBLE);
@@ -257,7 +263,7 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
                         reconnect.reset();
                         showMessage(getString(R.string.load_failed, String.valueOf(e.getMessage())));
                     }
-                    btnServer.requestFocus();
+                    btnSettings.requestFocus();
                 });
             }
         });
@@ -484,6 +490,105 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
         dlg.show();
     }
 
+    private String langDisplayName(String code) {
+        if ("de".equals(code)) return getString(R.string.lang_de);
+        if ("en".equals(code)) return getString(R.string.lang_en);
+        String sys = "de".equals(Repo.systemLang()) ? getString(R.string.lang_de) : getString(R.string.lang_en);
+        return getString(R.string.lang_auto, sys);
+    }
+
+    private void showSettingsDialog() {
+        String srv = Repo.base != null ? Repo.base.replace("http://", "") : getString(R.string.settings_server_none);
+        String[] items = {
+            getString(R.string.settings_lang, langDisplayName(Repo.lang(this))),
+            getString(R.string.settings_server, srv)
+        };
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.dlg_settings_title)
+                .setItems(items, (d, which) -> {
+                    if (which == 0) showLanguageDialog();
+                    else showServerDialog(null);
+                })
+                .setNegativeButton(R.string.dlg_close, null)
+                .show();
+    }
+
+    private void showLanguageDialog() {
+        String cur = Repo.lang(this);
+        String[] codes = {"", "de", "en"};
+        String[] labels = {langDisplayName(""), getString(R.string.lang_de), getString(R.string.lang_en)};
+        int checked = "de".equals(cur) ? 1 : ("en".equals(cur) ? 2 : 0);
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.settings_lang_title)
+                .setSingleChoiceItems(labels, checked, (d, which) -> {
+                    d.dismiss();
+                    String chosen = codes[which];
+                    if (!chosen.equals(cur)) {
+                        Repo.saveLang(this, chosen);
+                        recreate();
+                    }
+                })
+                .setNegativeButton(R.string.dlg_cancel, null)
+                .show();
+    }
+
+    private boolean isInListFocus() {
+        View f = getCurrentFocus();
+        if (f == null) return false;
+        for (android.view.ViewParent p = f.getParent(); p != null; p = p.getParent()) {
+            if (p == list) return true;
+        }
+        return false;
+    }
+
+    private void focusTopMenu() {
+        View target = "all".equals(tab) ? tabAll : tabFav;
+        if (target != null) target.requestFocus();
+    }
+
+    private void pageList(int delta) {
+        int count = adapter.getItemCount();
+        if (count == 0) return;
+        LinearLayoutManager lm = (LinearLayoutManager) list.getLayoutManager();
+        if (lm == null) return;
+        View cur = list.getFocusedChild();
+        int pos = cur != null ? list.getChildAdapterPosition(cur) : lm.findFirstVisibleItemPosition();
+        if (pos == RecyclerView.NO_POSITION) pos = 0;
+        int target = Math.max(0, Math.min(count - 1, pos + delta));
+        list.scrollToPosition(target);
+        list.post(() -> {
+            RecyclerView.ViewHolder h = list.findViewHolderForAdapterPosition(target);
+            if (h != null) h.itemView.requestFocus();
+        });
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+            switch (event.getKeyCode()) {
+                case KeyEvent.KEYCODE_BACK:
+                case KeyEvent.KEYCODE_DPAD_LEFT:
+                    if (isInListFocus()) {
+                        focusTopMenu();
+                        return true;
+                    }
+                    break;
+                case KeyEvent.KEYCODE_CHANNEL_UP:
+                case KeyEvent.KEYCODE_PAGE_UP:
+                    pageList(-8);
+                    return true;
+                case KeyEvent.KEYCODE_CHANNEL_DOWN:
+                case KeyEvent.KEYCODE_PAGE_DOWN:
+                    pageList(8);
+                    return true;
+                case KeyEvent.KEYCODE_0:
+                    pageList(-adapter.getItemCount());
+                    return true;
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_GUIDE) {
@@ -491,7 +596,7 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_MENU) {
-            showServerDialog(null);
+            showSettingsDialog();
             return true;
         }
         return super.onKeyDown(keyCode, event);
