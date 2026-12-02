@@ -108,3 +108,28 @@ def test_recording_classification_and_shows_endpoint(env):
     }).json()
     assert meta["title"] == "Stargate SG-1"
     assert env.client.get("/api/dvr/shows").json()[0]["title"] == "Stargate SG-1"
+
+
+def test_next_episode_orders_by_index_not_recording_time(env):
+    def add(title, start, status, season=None, episode=None, media_type="show"):
+        r = env.client.post("/api/dvr/recordings", json={
+            "channel_id": ZDF, "title": title, "start": start, "stop": start + 900
+        }).json()
+        env.store.update_recording(r["id"], status=status, media_type=media_type,
+                                   series_title="Stargate", season=season, episode=episode)
+        return r["id"]
+
+    # Recorded out of episode order: S01E02 first, then S02E01, then S01E03 (scheduled), then S01E01
+    e12 = add("Stargate", 2_000_000_100, "completed", season=1, episode=2)
+    e21 = add("Stargate", 2_000_000_150, "completed", season=2, episode=1)
+    _e13_sched = add("Stargate", 2_000_000_200, "scheduled", season=1, episode=3)
+    e11 = add("Stargate", 2_000_000_300, "completed", season=1, episode=1)
+    e11_dup = add("Stargate", 2_000_000_400, "completed", season=1, episode=1)
+    movie = add("Stargate Movie", 2_000_000_500, "completed", media_type="movie")
+
+    assert env.client.get(f"/api/dvr/recordings/{e11}/next").json()["next"]["id"] == e12
+    assert env.client.get(f"/api/dvr/recordings/{e11_dup}/next").json()["next"]["id"] == e12
+    assert env.client.get(f"/api/dvr/recordings/{e12}/next").json()["next"]["id"] == e21
+    assert env.client.get(f"/api/dvr/recordings/{e21}/next").json()["next"] is None
+    assert env.client.get(f"/api/dvr/recordings/{movie}/next").json()["next"] is None
+    assert env.client.get("/api/dvr/recordings/missing/next").status_code == 404

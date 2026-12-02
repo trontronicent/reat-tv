@@ -1681,6 +1681,7 @@ let recAds = [];
 let activeAd = null;
 let recIdleTimer = null;
 let recDragging = false;
+let currentRecId = null;
 function fmtRecTime(sec) {
   if (!Number.isFinite(sec) || sec < 0) return '0:00';
   const s = Math.floor(sec), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
@@ -1757,6 +1758,20 @@ $('#recVideo').addEventListener('play', () => { $('#recPlay').classList.add('pla
 $('#recVideo').addEventListener('pause', () => { $('#recPlay').classList.remove('playing'); recTouchControls(); });
 $('#recVideo').addEventListener('click', toggleRecPlay);
 $('#recVideo').addEventListener('dblclick', toggleRecFs);
+$('#recVideo').addEventListener('ended', async () => {
+  const cur = currentRecId;
+  if (!cur || !$('#recDlg').open) return;
+  try {
+    const data = await api(`/api/dvr/recordings/${encodeURIComponent(cur)}/next`);
+    if (!data?.next || currentRecId !== cur || !$('#recDlg').open) return;
+    const idx = recordings.findIndex((x) => x.id === data.next.id);
+    if (idx >= 0) recordings[idx] = data.next;
+    else recordings.push(data.next);
+    openRecording(data.next.id);
+  } catch {
+    // ignore if next lookup fails
+  }
+});
 $('#recWrap').addEventListener('mousemove', recTouchControls);
 $('#recWrap').addEventListener('pointerdown', recTouchControls);
 $('#recPlay').onclick = toggleRecPlay;
@@ -1807,6 +1822,8 @@ function openRecording(id) {
   const r = recordings.find((x) => x.id === id);
   if (!r) return;
   if (r.status === 'recording' || r.status === 'remuxing') return openLiveRecording(r);
+  stopRecHls();
+  currentRecId = r.id;
   recAds = Array.isArray(r.ads) ? r.ads : [];
   activeAd = null;
   $('#recSkipAd').hidden = true;
@@ -1825,6 +1842,8 @@ function openRecording(id) {
 }
 /** A running recording: its HLS event playlist, from the start, seekable up to now (hls.js, or native in Safari). */
 function openLiveRecording(r) {
+  stopRecHls();
+  currentRecId = r.id;
   recAds = [];
   activeAd = null;
   $('#recSkipAd').hidden = true;
@@ -1847,6 +1866,7 @@ function openLiveRecording(r) {
 }
 function stopRecHls() { if (recHls) { recHls.destroy(); recHls = null; } }
 function closeRecording() {
+  currentRecId = null;
   stopRecHls();
   clearTimeout(recIdleTimer);
   recAds = [];
@@ -1859,7 +1879,7 @@ function closeRecording() {
   if ($('#recDlg').open) $('#recDlg').close();
 }
 $('#recDlgClose').onclick = closeRecording;
-$('#recDlg').addEventListener('close', () => { clearTimeout(recIdleTimer); stopRecHls(); const v = $('#recVideo'); v.pause(); v.removeAttribute('src'); v.load(); });
+$('#recDlg').addEventListener('close', () => { currentRecId = null; clearTimeout(recIdleTimer); stopRecHls(); const v = $('#recVideo'); v.pause(); v.removeAttribute('src'); v.load(); });
 $('#recDlg').addEventListener('click', (e) => { if (e.target === $('#recDlg')) closeRecording(); });
 document.addEventListener('keydown', (e) => {
   if (!$('#recDlg').open) return;

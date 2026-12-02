@@ -132,6 +132,13 @@ public final class Api {
         return Recording.from(new JSONObject(get(base + "/api/dvr/recordings/" + Uri.encode(id), 5000, 10000)));
     }
 
+    /** GET /api/dvr/recordings/{id}/next */
+    public static Recording nextRecording(String base, String id) throws IOException, JSONException {
+        JSONObject o = new JSONObject(get(base + "/api/dvr/recordings/" + Uri.encode(id) + "/next", 5000, 10000));
+        JSONObject n = o.optJSONObject("next");
+        return n != null ? Recording.from(n) : null;
+    }
+
     /** GET /api/dvr/recordings */
     public static List<Recording> recordings(String base) throws IOException, JSONException {
         JSONArray arr = new JSONArray(get(base + "/api/dvr/recordings", 5000, 15000));

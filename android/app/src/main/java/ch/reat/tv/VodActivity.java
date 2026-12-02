@@ -36,6 +36,8 @@ public class VodActivity extends Activity {
     private TextView message, skipAd;
     private AdTimeOverlay adOverlay;
     private String id;
+    private boolean live;
+    private boolean loadingNext;
     private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Reconnect reconnect = new Reconnect();
@@ -57,6 +59,11 @@ public class VodActivity extends Activity {
     };
 
     @Override
+    protected void attachBaseContext(android.content.Context newBase) {
+        super.attachBaseContext(Repo.wrapLocale(newBase));
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -67,10 +74,14 @@ public class VodActivity extends Activity {
         adOverlay = view.findViewById(R.id.ad_time_overlay);
         skipAd.setOnClickListener(v -> skipCurrentAd());
         id = getIntent().getStringExtra(EXTRA_ID);
+        live = getIntent().getBooleanExtra(EXTRA_LIVE, false);
         ((TextView) findViewById(R.id.vod_title)).setText(getIntent().getStringExtra(EXTRA_TITLE));
         ((TextView) findViewById(R.id.vod_sub)).setText(getIntent().getStringExtra(EXTRA_SUB));
         View top = findViewById(R.id.vod_top);
-        view.setControllerVisibilityListener((PlayerView.ControllerVisibilityListener) v -> top.setVisibility(v));
+        view.setControllerVisibilityListener((PlayerView.ControllerVisibilityListener) v -> {
+            top.setVisibility(v);
+            if (adOverlay != null) adOverlay.setVisibility(v);
+        });
         if (Repo.base == null || id == null) finish();
     }
 
@@ -114,12 +125,15 @@ public class VodActivity extends Activity {
                     gaveUp = false;
                     if (adOverlay != null) adOverlay.setAds(ads, player.getDuration());
                 }
-                if (state == Player.STATE_ENDED) Repo.saveResume(VodActivity.this, id, 0);
+                if (state == Player.STATE_ENDED) {
+                    Repo.saveResume(VodActivity.this, id, 0);
+                    playNextEpisode();
+                }
             }
         });
         view.setPlayer(player);
         // still recording: its HLS event playlist, from the start (0) and seekable up to now; done: the MP4
-        boolean live = getIntent().getBooleanExtra(EXTRA_LIVE, false);
+        loadingNext = false;
         String url = live ? Api.recordingLiveUrl(Repo.base, id) : Api.recordingUrl(Repo.base, id);
         Log.i(TAG, "VOD " + url);
         player.setMediaItem(MediaItem.fromUri(url), live ? 0 : Repo.resume(this, id));
@@ -256,5 +270,53 @@ public class VodActivity extends Activity {
         player.seekTo(activeAd.endMs);
         activeAd = null;
         skipAd.setVisibility(View.GONE);
+    }
+
+    private void playNextEpisode() {
+        String base = Repo.base, curId = id;
+        if (base == null || curId == null || loadingNext) return;
+        loadingNext = true;
+        io.execute(() -> {
+            try {
+                Api.Recording next = Api.nextRecording(base, curId);
+                main.post(() -> {
+                    loadingNext = false;
+                    if (player == null || !curId.equals(id) || next == null || !next.playable()) return;
+                    startRecording(next);
+                });
+            } catch (Exception e) {
+                Log.w(TAG, "next recording fetch failed: " + e);
+                main.post(() -> loadingNext = false);
+            }
+        });
+    }
+
+    private void startRecording(Api.Recording r) {
+        id = r.id;
+        live = r.live();
+        boolean isShow = !r.seriesId.isEmpty() || "show".equals(r.mediaType);
+        String name = r.subTitle.isEmpty() ? r.title : r.subTitle;
+        String epTitle = r.epLabel.isEmpty() ? name : r.epLabel + "  " + name;
+        ((TextView) findViewById(R.id.vod_title)).setText(isShow ? epTitle : r.title);
+        ((TextView) findViewById(R.id.vod_sub)).setText((isShow && !r.seriesTitle.isEmpty() ? r.seriesTitle + "  ·  " : "")
+                + r.channelName + "  ·  " + Fmt.day(r.start) + "  " + Fmt.hm(r.start));
+        ads = Collections.emptyList();
+        activeAd = null;
+        skipAd.setVisibility(View.GONE);
+        if (adOverlay != null) adOverlay.setAds(ads, 0);
+        reconnect.reset();
+        gaveUp = false;
+        message.setVisibility(View.GONE);
+        String url = live ? Api.recordingLiveUrl(Repo.base, id) : Api.recordingUrl(Repo.base, id);
+        Log.i(TAG, "VOD next " + url);
+        player.setMediaItem(MediaItem.fromUri(url), live ? 0 : Repo.resume(this, id));
+        player.prepare();
+        player.setPlayWhenReady(true);
+        view.showController();
+        main.removeCallbacks(adTicker);
+        if (!live) {
+            loadAds();
+            main.post(adTicker);
+        }
     }
 }

@@ -81,6 +81,52 @@ def build(c: Core) -> APIRouter:
             raise HTTPException(404, "Aufnahme nicht gefunden")
         return rec
 
+    def _ep_sort_key(rec: dict) -> tuple:
+        s = rec.get("season")
+        e = rec.get("episode")
+        return (
+            s if s is not None else 10**9,
+            e if e is not None else 10**9,
+            rec.get("start") or rec.get("start_ts") or 0,
+            rec.get("id") or "",
+        )
+
+    @router.get("/api/dvr/recordings/{rec_id}/next")
+    def get_next_recording(rec_id: str):
+        rec = store.get_recording(rec_id)
+        if not rec:
+            raise HTTPException(404, "Aufnahme nicht gefunden")
+        if recording_kind(rec) != "show":
+            return {"next": None}
+        series_id = rec.get("series_id") or ""
+        key = norm_key(rec.get("series_title") or rec.get("title") or "")
+        playable = ("completed", "recording", "remuxing")
+        eps = []
+        for r in store.recordings():
+            if recording_kind(r) != "show":
+                continue
+            r_key = norm_key(r.get("series_title") or r.get("title") or "")
+            same_show = (series_id and r.get("series_id") == series_id) or (key and r_key == key)
+            if not same_show:
+                continue
+            if r["id"] == rec_id or r.get("status") in playable:
+                eps.append(r)
+        eps.sort(key=_ep_sort_key)
+        idx = next((i for i, r in enumerate(eps) if r["id"] == rec_id), -1)
+        if idx < 0:
+            return {"next": None}
+        cur_se = (rec.get("season"), rec.get("episode"))
+        has_se = cur_se[0] is not None and cur_se[1] is not None
+        for cand in eps[idx + 1:]:
+            if cand.get("status") not in playable:
+                continue
+            if has_se and (cand.get("season"), cand.get("episode")) == cur_se:
+                continue
+            item = dict(cand)
+            item["media_type"] = recording_kind(item)
+            return {"next": item}
+        return {"next": None}
+
     @router.post("/api/dvr/recordings/{rec_id}/detect-ads")
     async def trigger_detect_ads(rec_id: str):
         rec = store.get_recording(rec_id)
