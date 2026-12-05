@@ -7,7 +7,7 @@
 **Your self-hosted IPTV hub for Windows.**<br>
 Browse M3U channel lists, watch in the browser, cast to your TV, and use it all as a live TV tuner in Plex.
 
-![Version](https://img.shields.io/badge/version-2.0-2dd4bf?style=flat-square)
+![Version](https://img.shields.io/badge/version-2.1-2dd4bf?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078d4?style=flat-square)
 ![Python](https://img.shields.io/badge/python-3.10%2B-3776ab?style=flat-square&logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)

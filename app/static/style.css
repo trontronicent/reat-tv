@@ -665,8 +665,15 @@ dialog[open] { animation: dlgin .16s ease-out; }
 .recwrap:fullscreen #recVideo { max-height: 100vh; height: 100vh; object-fit: contain; border-radius: 0; }
 .recwrap.idle { cursor: none; }
 .recwrap.idle .recctrl { opacity: 0; pointer-events: none; }
-.skipad { position: absolute; right: 16px; bottom: 72px; z-index: 6; background: rgba(17, 20, 25, 0.92); color: #fff; border: 1px solid var(--line2); border-radius: 8px; padding: 8px 16px; font: 500 13px var(--head); cursor: pointer; transition: background-color 150ms var(--ease), color 150ms var(--ease), border-color 150ms var(--ease); }
+.skipbar { position: absolute; right: 16px; bottom: 72px; z-index: 6; display: flex; align-items: center; gap: 8px; }
+.skipbar[hidden] { display: none; }
+.skipad { background: rgba(17, 20, 25, 0.92); color: #fff; border: 1px solid var(--line2); border-radius: 8px; padding: 8px 16px; font: 500 13px var(--head); cursor: pointer; transition: background-color 150ms var(--ease), color 150ms var(--ease), border-color 150ms var(--ease); }
 .skipad:hover, .skipad:focus-visible { background: var(--cyan); color: #061815; border-color: var(--cyan); outline: none; }
+.skipad[data-kind="intro"] { border-color: #38bdf8; }
+.skipad[data-kind="credits"] { border-color: #a78bfa; }
+.skipad[data-kind="preroll"] { border-color: #94a3b8; }
+.skipcancel { background: rgba(17, 20, 25, 0.85); color: var(--muted, #cbd5e1); border: 1px solid var(--line2); border-radius: 8px; padding: 8px 12px; font: 500 12px var(--head); cursor: pointer; }
+.skipcancel:hover, .skipcancel:focus-visible { color: #fff; border-color: #fff; outline: none; }
 .recctrl { position: absolute; left: 0; right: 0; bottom: 0; z-index: 5; padding: 26px 14px 10px; background: linear-gradient(transparent, rgba(7, 9, 12, 0.88) 42%, rgba(7, 9, 12, 0.96)); display: flex; flex-direction: column; gap: 6px; transition: opacity .22s ease; }
 .rectime { position: relative; height: 18px; display: flex; align-items: center; cursor: pointer; touch-action: none; }
 .rectime-track { position: relative; width: 100%; height: 5px; background: rgba(255, 255, 255, 0.22); border-radius: 3px; overflow: hidden; transition: height .12s ease; }
@@ -674,6 +681,15 @@ dialog[open] { animation: dlgin .16s ease-out; }
 .rectime-buf { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: rgba(255, 255, 255, 0.26); pointer-events: none; }
 .rectime-ads { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
 .rectime-ad { position: absolute; top: 0; bottom: 0; background: #facc15; }
+.rectime-preroll { position: absolute; top: 0; bottom: 0; background: #94a3b8; }
+.rectime-intro { position: absolute; top: 0; bottom: 0; background: #38bdf8; }
+.rectime-credits { position: absolute; top: 0; bottom: 0; background: #a78bfa; }
+.mbadges { display: inline-flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
+.mbadge { display: inline-block; padding: 1px 6px; border-radius: 4px; font: 500 10px/1.4 var(--head); letter-spacing: 0.02em; border: 1px solid transparent; }
+.mbadge-preroll { color: #cbd5e1; background: rgba(148, 163, 184, 0.16); border-color: rgba(148, 163, 184, 0.35); }
+.mbadge-intro { color: #7dd3fc; background: rgba(56, 189, 248, 0.15); border-color: rgba(56, 189, 248, 0.35); }
+.mbadge-ad { color: #fde047; background: rgba(250, 204, 21, 0.14); border-color: rgba(250, 204, 21, 0.35); }
+.mbadge-credits { color: #c4b5fd; background: rgba(167, 139, 250, 0.16); border-color: rgba(167, 139, 250, 0.35); }
 .rectime-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; z-index: 1; background: var(--cyan); pointer-events: none; }
 .rectime-thumb { position: absolute; top: 50%; left: 0; z-index: 3; width: 13px; height: 13px; border-radius: 50%; background: #fff; box-shadow: 0 0 6px rgba(0, 0, 0, 0.65); transform: translate(-50%, -50%) scale(0); transition: transform .12s ease; pointer-events: none; }
 .rectime:hover .rectime-thumb, .rectime.dragging .rectime-thumb { transform: translate(-50%, -50%) scale(1); }

@@ -128,6 +128,11 @@ class DvrSettingsBody(BaseModel):
     pad_start_min: int | None = None
     pad_end_min: int | None = None
     detect_ads: bool | None = None
+    detect_markers: bool | None = None
+    auto_skip_ads: bool | None = None
+    auto_skip_preroll: bool | None = None
+    auto_skip_intro: bool | None = None
+    auto_skip_credits: bool | None = None
     tmdb_api_key: str | None = None
     thetvdb_api_key: str | None = None
 

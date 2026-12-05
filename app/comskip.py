@@ -29,7 +29,7 @@ from pathlib import Path
 
 log = logging.getLogger("dvr")
 
-SIGNALS_CACHE_VERSION = 2
+SIGNALS_CACHE_VERSION = 3
 
 BLACK_RE = re.compile(r"black_start:([\d.]+)\s+black_end:([\d.]+)")
 SILENCE_START_RE = re.compile(r"silence_start:\s*([\d.]+)")
@@ -60,6 +60,9 @@ class RecordingSignals:
     logo_corner: str | None = None
     logo_scores: list[float] = field(default_factory=list)  # 1 value/sec [0..1]
     letterbox: list[float] = field(default_factory=list)  # 1 value/sec [0..1], high = dark bars
+    credits_visual: list[float] = field(default_factory=list)  # 1 value/sec [0..1], high = dark text / scrolling credits
+    audio_fp: str = ""  # base64-encoded uint32 Philips-Haitsma audio hashes (4 Hz)
+    audio_fp_version: int = 2  # bump when audio_fp extraction algorithm changes
 
 
 def parse_ffmpeg_events(stderr: str) -> tuple[list[tuple[float, float]], list[tuple[float, float]], float | None]:
@@ -232,6 +235,75 @@ def _frame_letterbox_score(buf: bytes) -> float:
     if bar_luma >= 32.0:
         return 0.0
     return round(max(0.0, min(1.0, (32.0 - bar_luma) / 16.0)), 3)
+
+
+def _frame_credits_features(buf: bytes) -> tuple[float, list[float]]:
+    """Extract (dark_text_score, row_profile) from a 320x180 grayscale frame.
+
+    Samples rows 20..158 (step 2) and cols 32..284 (step 4) for speed (~4.5k px/frame).
+    """
+    dark = 0
+    bright_edges = 0
+    total = 0
+    profile: list[float] = []
+    for y in range(20, 160, 2):
+        row_off = y * _FRAME_W
+        row = buf[row_off + 32 : row_off + 288 : 4]
+        n_col = len(row)
+        if not n_col:
+            continue
+        profile.append(sum(row) / n_col)
+        prev = row[0]
+        for v in row:
+            if v <= 42:
+                dark += 1
+            elif v >= 105 and abs(v - prev) >= 40:
+                bright_edges += 1
+            prev = v
+        total += n_col
+    if total == 0:
+        return 0.0, profile
+    dark_frac = dark / total
+    edge_frac = bright_edges / total
+    # Classic credits: >=55% dark background + 0.6%..38% crisp bright text strokes
+    dark_part = _clamp((dark_frac - 0.55) / 0.30)
+    edge_part = _clamp((edge_frac - 0.006) / 0.04) * _clamp((0.40 - edge_frac) / 0.15)
+    return dark_part * edge_part, profile
+
+
+def _scroll_up_score(prev_prof: list[float], cur_prof: list[float]) -> float:
+    """Detect upward vertical scrolling between two consecutive 1fps row profiles."""
+    n = min(len(prev_prof), len(cur_prof))
+    if n < 24:
+        return 0.0
+
+    def _corr(a: list[float], b: list[float]) -> float:
+        m = len(a)
+        ma = sum(a) / m
+        mb = sum(b) / m
+        num = 0.0
+        va = 0.0
+        vb = 0.0
+        for x, y in zip(a, b):
+            dx = x - ma
+            dy = y - mb
+            num += dx * dy
+            va += dx * dx
+            vb += dy * dy
+        if va < 4.0 * m or vb < 4.0 * m:
+            return 0.0  # flat/blank frame
+        return num / math.sqrt(va * vb)
+
+    c0 = _corr(prev_prof[:n], cur_prof[:n])
+    best = 0.0
+    # Shift in 2-px row steps: 1..8 => 2..16 px/s upward scroll at 180p
+    for s in range(1, 9):
+        c = _corr(prev_prof[s:n], cur_prof[: n - s])
+        if c > best:
+            best = c
+    if best >= 0.72 and best > c0 + 0.08:
+        return _clamp((best - 0.65) / 0.30)
+    return 0.0
 
 
 def _clamp(x: float, lo: float = 0.0, hi: float = 1.0) -> float:
@@ -702,7 +774,7 @@ def load_cached_signals(video_path: Path | str) -> RecordingSignals | None:
         st = vp.stat()
         raw = json.loads(cp.read_text(encoding="utf-8"))
         if (
-            raw.get("version") != SIGNALS_CACHE_VERSION
+            raw.get("version") not in (2, SIGNALS_CACHE_VERSION)
             or raw.get("file_size") != st.st_size
             or raw.get("file_mtime") != int(st.st_mtime)
         ):
@@ -717,6 +789,9 @@ def load_cached_signals(video_path: Path | str) -> RecordingSignals | None:
             logo_corner=s.get("logo_corner"),
             logo_scores=s.get("logo_scores", []),
             letterbox=s.get("letterbox", []),
+            credits_visual=s.get("credits_visual", []),
+            audio_fp=s.get("audio_fp", ""),
+            audio_fp_version=int(s.get("audio_fp_version", 1)) if s.get("audio_fp") else 2,
         )
     except Exception as exc:
         log.debug("Ignoring invalid signals cache %s: %s", cp.name, exc)
@@ -743,7 +818,7 @@ def save_cached_signals(video_path: Path | str, signals: RecordingSignals) -> No
 
 def _extract_signals_streaming(
     cmd: list[str], *, creationflags: int, timeout: int
-) -> tuple[str, list[list[bytes]], list[float]]:
+) -> tuple[str, list[list[bytes]], list[float], list[float]]:
     """Run ffmpeg with a hard wall-clock timeout, streaming 1fps frames while draining stderr."""
     kw: dict = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
     if creationflags:
@@ -781,6 +856,8 @@ def _extract_signals_streaming(
     frame_size = _FRAME_W * _FRAME_H
     corners: list[list[bytes]] = [[] for _ in _CORNERS]
     letterbox: list[float] = []
+    credits_visual: list[float] = []
+    prev_prof: list[float] | None = None
     assert proc.stdout is not None
     try:
         while True:
@@ -790,6 +867,11 @@ def _extract_signals_streaming(
             for ci, (_, x0, y0, x1, y1) in enumerate(_CORNERS):
                 corners[ci].append(b"".join(buf[y * _FRAME_W + x0 : y * _FRAME_W + x1] for y in range(y0, y1)))
             letterbox.append(_frame_letterbox_score(buf))
+            dark_text, prof = _frame_credits_features(buf)
+            scroll = _scroll_up_score(prev_prof, prof) if prev_prof is not None else 0.0
+            prev_prof = prof
+            score = (0.65 * dark_text + 0.55 * scroll) if dark_text > 0.15 else (0.75 * scroll)
+            credits_visual.append(round(_clamp(score), 3))
     except Exception:
         try:
             proc.kill()
@@ -815,7 +897,7 @@ def _extract_signals_streaming(
     stderr = b"".join(err_chunks).decode("utf-8", "replace")
     if rc != 0 and "Duration:" not in stderr:
         raise RuntimeError(f"ffmpeg exited with {rc}: {stderr[-300:]}")
-    return stderr, corners, letterbox
+    return stderr, corners, letterbox, credits_visual
 
 
 def extract_recording_signals(
@@ -825,13 +907,19 @@ def extract_recording_signals(
     timeout: int = 900,
     background: bool = True,
     use_cache: bool = True,
+    force_refresh: bool = False,
 ) -> RecordingSignals:
     """Extract (or load cached) multi-signal timeline for `path`."""
     p = Path(path)
-    if use_cache:
+    prev_audio_fp = ""
+    prev_audio_fp_version = 2
+    if use_cache or force_refresh:
         cached = load_cached_signals(p)
         if cached is not None:
-            return cached
+            if not force_refresh:
+                return cached
+            prev_audio_fp = cached.audio_fp or ""
+            prev_audio_fp_version = cached.audio_fp_version
 
     cmd = [ffmpeg, "-hide_banner", "-nostats"]
     if background:
@@ -848,13 +936,17 @@ def extract_recording_signals(
         if background:
             creationflags |= getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x4000)
 
-    stderr, corners, letterbox = _extract_signals_streaming(cmd, creationflags=creationflags, timeout=timeout)
+    stderr, corners, letterbox, credits_visual = _extract_signals_streaming(cmd, creationflags=creationflags, timeout=timeout)
     signals = parse_ffmpeg_signals(stderr)
     corner_name, logo_scores = detect_logo_scores(corners)
     signals.logo_corner = corner_name
     signals.logo_scores = logo_scores
     signals.letterbox = letterbox
-    if use_cache:
+    signals.credits_visual = credits_visual
+    if prev_audio_fp:
+        signals.audio_fp = prev_audio_fp
+        signals.audio_fp_version = prev_audio_fp_version
+    if use_cache or force_refresh:
         save_cached_signals(p, signals)
     return signals
 
@@ -867,6 +959,7 @@ def detect_ads(
     timeout: int = 900,
     background: bool = True,
     use_cache: bool = True,
+    force_refresh: bool = False,
 ) -> list[dict]:
     """Run single-pass multi-signal ad detection on `path` and return detected ad breaks.
 
@@ -903,7 +996,8 @@ def detect_ads(
             loudness=signals.loudness or None,
         )
 
-    signals = extract_recording_signals(ffmpeg, p, timeout=timeout, background=background, use_cache=use_cache)
+    signals = extract_recording_signals(ffmpeg, p, timeout=timeout, background=background,
+                                        use_cache=use_cache, force_refresh=force_refresh)
     log.info(
         "Ad scan %s: dur=%.0fs logo=%s blacks=%d silences=%d cuts=%d lufs=%d",
         p.name,

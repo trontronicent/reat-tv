@@ -55,6 +55,11 @@ def build(c: Core) -> APIRouter:
                 "pad_start_min": store.get_setting("dvr_pad_start_min", DEFAULT_PAD_MIN),
                 "pad_end_min": store.get_setting("dvr_pad_end_min", DEFAULT_PAD_MIN),
                 "detect_ads": bool(store.get_setting("dvr_detect_ads", True)),
+                "detect_markers": bool(store.get_setting("dvr_detect_markers", True)),
+                "auto_skip_ads": bool(store.get_setting("dvr_auto_skip_ads", False)),
+                "auto_skip_preroll": bool(store.get_setting("dvr_auto_skip_preroll", False)),
+                "auto_skip_intro": bool(store.get_setting("dvr_auto_skip_intro", False)),
+                "auto_skip_credits": bool(store.get_setting("dvr_auto_skip_credits", False)),
                 "tmdb_api_key": store.get_setting("tmdb_api_key", ""),
                 "thetvdb_api_key": store.get_setting("thetvdb_api_key", "")}
 
@@ -68,6 +73,16 @@ def build(c: Core) -> APIRouter:
             store.set_setting("dvr_pad_end_min", body.pad_end_min)
         if body.detect_ads is not None:
             store.set_setting("dvr_detect_ads", body.detect_ads)
+        if body.detect_markers is not None:
+            store.set_setting("dvr_detect_markers", body.detect_markers)
+        if body.auto_skip_ads is not None:
+            store.set_setting("dvr_auto_skip_ads", body.auto_skip_ads)
+        if body.auto_skip_preroll is not None:
+            store.set_setting("dvr_auto_skip_preroll", body.auto_skip_preroll)
+        if body.auto_skip_intro is not None:
+            store.set_setting("dvr_auto_skip_intro", body.auto_skip_intro)
+        if body.auto_skip_credits is not None:
+            store.set_setting("dvr_auto_skip_credits", body.auto_skip_credits)
         if body.tmdb_api_key is not None:
             store.set_setting("tmdb_api_key", body.tmdb_api_key.strip())
         if body.thetvdb_api_key is not None:
@@ -284,6 +299,11 @@ def build(c: Core) -> APIRouter:
             raise HTTPException(503, "Metadaten-Dienst nicht verfügbar")
         fields = {k: v for k, v in body.model_dump().items() if k != "key" and v is not None}
         return await asyncio.to_thread(c.metadata.save_show_meta, body.key, fields)
+
+    @router.post("/api/dvr/shows/{show_key}/detect-markers")
+    async def trigger_show_markers(show_key: str):
+        count = await c.dvr.detect_markers_for_show(show_key)
+        return {"ok": True, "updated": count}
 
     @router.get("/api/dvr/metadata/search")
     async def search_metadata(q: str, type: str = "multi", provider: str = "auto"):

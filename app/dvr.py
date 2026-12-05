@@ -17,7 +17,8 @@ from pathlib import Path
 
 import httpx
 
-from app import comskip
+from app import comskip, markers
+from app.metadata import norm_key, recording_kind
 
 log = logging.getLogger("dvr")
 
@@ -276,8 +277,150 @@ class DvrScheduler:
                 self.store.update_recording(rec["id"], ads_status="pending")
                 self.schedule_ad_detection(rec["id"])
 
+    def _same_show_completed(self, rec: dict) -> list[dict]:
+        """Return completed sibling recordings of the same show, same season first."""
+        if recording_kind(rec) != "show":
+            return []
+        sid = rec.get("series_id") or ""
+        key = norm_key(rec.get("series_title") or rec.get("title") or "")
+        if not sid and not key:
+            return []
+        cur_season = rec.get("season")
+        sibs: list[dict] = []
+        for r in self.store.recordings():
+            if r["id"] == rec["id"] or r.get("status") != "completed" or not r.get("file_path"):
+                continue
+            if recording_kind(r) != "show":
+                continue
+            r_key = norm_key(r.get("series_title") or r.get("title") or "")
+            if (sid and r.get("series_id") == sid) or (key and r_key == key):
+                sibs.append(r)
+        sibs.sort(key=lambda r: (0 if (cur_season is not None and r.get("season") == cur_season) else 1,
+                                 -(r.get("start") or r.get("start_ts") or 0)))
+        return sibs
+
+    @staticmethod
+    def _rec_timing(rec: dict) -> dict:
+        start = rec.get("start") or 0
+        stop = rec.get("stop") or 0
+        ep_dur = float(stop - start) if stop > start else None
+        return {
+            "media_type": recording_kind(rec),
+            "pad_start_s": float(rec.get("pad_start_min") or 0) * 60.0,
+            "pad_end_s": float(rec.get("pad_end_min") or 0) * 60.0,
+            "ep_dur": ep_dur,
+        }
+
+    def _detect_markers_sync(self, rec: dict, ads: list[dict], *, background: bool = True) -> dict[str, dict | None]:
+        """Compute {preroll, intro, credits} using cached signals + sibling audio fingerprints."""
+        path = rec.get("file_path")
+        if not path or not Path(path).is_file():
+            return {"preroll": None, "intro": None, "credits": None}
+        signals = comskip.load_cached_signals(path)
+        real_ffmpeg = self._run is subprocess.run
+        if real_ffmpeg and (signals is None or (not signals.credits_visual and (signals.duration or 0.0) > 60.0)):
+            try:
+                signals = comskip.extract_recording_signals(
+                    self.settings.ffmpeg, path, background=background,
+                    force_refresh=(signals is not None),
+                )
+            except Exception as exc:
+                log.debug("DVR %s: signal extraction failed: %s", rec["id"], exc)
+        if signals is None:
+            return {"preroll": None, "intro": None, "credits": None}
+
+        timing = self._rec_timing(rec)
+        target_fp: list[int] = []
+        if timing["media_type"] == "show":
+            if signals.audio_fp and signals.audio_fp_version == markers.AUDIO_FP_VERSION:
+                target_fp = markers.decode_fp(signals.audio_fp)
+            elif real_ffmpeg:
+                try:
+                    target_fp = markers.ensure_audio_fingerprint(
+                        self.settings.ffmpeg, path, signals, background=background
+                    )
+                except Exception as exc:
+                    log.debug("DVR %s: audio fingerprint failed: %s", rec["id"], exc)
+
+        refs: list[dict] = []
+        if timing["media_type"] == "show" and target_fp:
+            for sib in self._same_show_completed(rec):
+                if len(refs) >= 8:
+                    break
+                spath = sib.get("file_path")
+                if not spath or not Path(spath).is_file():
+                    continue
+                ssig = comskip.load_cached_signals(spath)
+                if ssig is None and real_ffmpeg:
+                    try:
+                        ssig = comskip.extract_recording_signals(
+                            self.settings.ffmpeg, spath, background=background
+                        )
+                    except Exception:
+                        continue
+                if ssig is None or not ssig.duration:
+                    continue
+                sfp = (
+                    markers.decode_fp(ssig.audio_fp)
+                    if (ssig.audio_fp and ssig.audio_fp_version == markers.AUDIO_FP_VERSION)
+                    else []
+                )
+                if not sfp and real_ffmpeg:
+                    try:
+                        sfp = markers.ensure_audio_fingerprint(
+                            self.settings.ffmpeg, spath, ssig, background=background
+                        )
+                    except Exception:
+                        continue
+                if not sfp:
+                    continue
+                st = self._rec_timing(sib)
+                refs.append({
+                    "fp": sfp,
+                    "duration": ssig.duration,
+                    "pad_start_s": st["pad_start_s"],
+                    "pad_end_s": st["pad_end_s"],
+                    "ep_dur": st["ep_dur"],
+                    "ads": sib.get("ads") or [],
+                })
+
+        return markers.detect_markers(
+            signals,
+            media_type=timing["media_type"],
+            pad_start_s=timing["pad_start_s"],
+            pad_end_s=timing["pad_end_s"],
+            ep_dur=timing["ep_dur"],
+            ads=ads,
+            target_fp=target_fp,
+            ref_episodes=refs,
+        )
+
+    def _backfill_show_siblings_sync(self, rec: dict, *, background: bool = True) -> int:
+        """Re-match sibling episodes that were scanned before a second episode existed."""
+        updated = 0
+        for sib in self._same_show_completed(rec):
+            if sib.get("intro") is not None and sib.get("credits") is not None:
+                continue
+            spath = sib.get("file_path")
+            if not spath or not Path(spath).is_file():
+                continue
+            ssig = comskip.load_cached_signals(spath)
+            if ssig is None or not ssig.audio_fp:
+                continue
+            res = self._detect_markers_sync(sib, sib.get("ads") or [], background=background)
+            if res["intro"] != sib.get("intro") or res["credits"] != sib.get("credits") or res["preroll"] != sib.get("preroll"):
+                self.store.update_recording(
+                    sib["id"],
+                    preroll=res["preroll"],
+                    intro=res["intro"],
+                    credits=res["credits"],
+                    markers_status="done",
+                )
+                updated += 1
+        return updated
+
     async def detect_ads_for(self, rec_id: str, *, background: bool = True) -> list[dict]:
-        """Run commercial detection in the background for a completed recording."""
+        """Run commercial + intro/credits/preroll detection in the background for a completed recording."""
         rec = self.store.get_recording(rec_id)
         if not rec or rec.get("status") != "completed" or not rec.get("file_path"):
             return []
@@ -291,11 +434,32 @@ class DvrScheduler:
                 t0 = time.monotonic()
                 log.info("DVR %s: starting ad detection (%s, %s)", rec_id,
                          rec.get("sub_title") or rec.get("title") or "", "bg" if background else "manual")
+                run_arg = None if self._run is subprocess.run else self._run
                 ads = await asyncio.to_thread(comskip.detect_ads, self.settings.ffmpeg, rec["file_path"],
-                                              run=self._run, background=background)
+                                              run=run_arg, background=background,
+                                              force_refresh=(not background))
                 elapsed = time.monotonic() - t0
-            self.store.update_recording(rec_id, ads_status="done", ads=ads)
-            log.info("DVR %s: ad detection done in %.1fs (%d ad break(s))", rec_id, elapsed, len(ads))
+                self.store.update_recording(rec_id, ads_status="done", ads=ads)
+                log.info("DVR %s: ad detection done in %.1fs (%d ad break(s))", rec_id, elapsed, len(ads))
+
+                if self.store.get_setting("dvr_detect_markers", True):
+                    try:
+                        fresh = self.store.get_recording(rec_id) or rec
+                        m = await asyncio.to_thread(self._detect_markers_sync, fresh, ads, background=background)
+                        self.store.update_recording(
+                            rec_id,
+                            preroll=m["preroll"],
+                            intro=m["intro"],
+                            credits=m["credits"],
+                            markers_status="done",
+                        )
+                        if recording_kind(fresh) == "show":
+                            n_sib = await asyncio.to_thread(self._backfill_show_siblings_sync, fresh, background=background)
+                            if n_sib:
+                                log.info("DVR %s: backfilled markers for %d sibling episode(s)", rec_id, n_sib)
+                    except Exception as me:
+                        log.warning("DVR %s: marker detection failed: %s", rec_id, me)
+                        self.store.update_recording(rec_id, markers_status="failed")
             return ads
         except asyncio.CancelledError:
             raise
@@ -303,6 +467,35 @@ class DvrScheduler:
             log.warning("DVR %s: ad detection failed: %s", rec_id, e)
             self.store.update_recording(rec_id, ads_status="failed")
             return []
+
+    async def detect_markers_for_show(self, show_key: str) -> int:
+        """Re-run intro/credits/preroll detection for all completed episodes of a show."""
+        eps = [
+            r for r in self.store.recordings()
+            if r.get("status") == "completed"
+            and r.get("file_path")
+            and recording_kind(r) == "show"
+            and norm_key(r.get("series_title") or r.get("title") or "") == show_key
+        ]
+        if not eps:
+            return 0
+        count = 0
+        async with self._ad_lock:
+            for r in eps:
+                try:
+                    m = await asyncio.to_thread(self._detect_markers_sync, r, r.get("ads") or [], background=False)
+                    self.store.update_recording(
+                        r["id"],
+                        preroll=m["preroll"],
+                        intro=m["intro"],
+                        credits=m["credits"],
+                        markers_status="done",
+                    )
+                    count += 1
+                except Exception as exc:
+                    log.warning("DVR %s: show marker scan failed: %s", r["id"], exc)
+                    self.store.update_recording(r["id"], markers_status="failed")
+        return count
 
     def schedule_ad_detection(self, rec_id: str, *, background: bool = True) -> None:
         task = asyncio.create_task(self.detect_ads_for(rec_id, background=background))
@@ -318,6 +511,7 @@ class DvrScheduler:
         path = rec.get("file_path")
         if path:
             Path(path).unlink(missing_ok=True)
+            comskip.signals_cache_path(path).unlink(missing_ok=True)
         shutil.rmtree(self.live_dir(rec_id), ignore_errors=True)
         self.store.remove_recording(rec_id)
         return True

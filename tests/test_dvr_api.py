@@ -53,8 +53,21 @@ def test_dvr_settings_get_default_and_post_updates(env):
 
     r2 = env.client.post("/api/dvr/settings", json={"pad_start_min": 7, "pad_end_min": 3})
     assert r2.json() == {"dvr_dir": body["dvr_dir"], "pad_start_min": 7, "pad_end_min": 3,
-                         "detect_ads": True, "tmdb_api_key": "", "thetvdb_api_key": ""}
+                         "detect_ads": True, "detect_markers": True,
+                         "auto_skip_ads": False, "auto_skip_preroll": False,
+                         "auto_skip_intro": False, "auto_skip_credits": False,
+                         "tmdb_api_key": "", "thetvdb_api_key": ""}
     assert env.client.get("/api/dvr/settings").json()["pad_start_min"] == 7
+
+    r3 = env.client.post("/api/dvr/settings", json={
+        "auto_skip_ads": True, "auto_skip_preroll": True,
+        "auto_skip_intro": True, "auto_skip_credits": True,
+    })
+    s3 = r3.json()
+    assert s3["auto_skip_ads"] is True
+    assert s3["auto_skip_preroll"] is True
+    assert s3["auto_skip_intro"] is True
+    assert s3["auto_skip_credits"] is True
 
 
 def test_dvr_settings_post_partial_body_only_changes_given_fields(env):

@@ -32,7 +32,8 @@ const initRegionNames = () => {
 };
 initRegionNames();
 try { // nur Komfort pro Gerät, die Favoriten selbst liegen auf dem Server
-  tab = ['fav', 'guide'].includes(localStorage.getItem('tab')) ? localStorage.getItem('tab') : 'all';
+  const savedTab = localStorage.getItem('tab');
+  tab = ['all', 'fav', 'guide', 'dvr', 'settings', 'help'].includes(savedTab) ? savedTab : 'all';
   sortMode = localStorage.getItem('sortMode') || 'custom';
 } catch (_) { /* Speicher gesperrt */ }
 const remember = (k, v) => { try { localStorage.setItem(k, v); } catch (_) { /* egal */ } };
@@ -426,7 +427,7 @@ list.addEventListener('dragend', () => { dragId = null; renderList(); });
 function setTab(t) {
   tab = t;
   $('#setmsg').textContent = '';
-  if (t !== 'help' && t !== 'settings' && t !== 'dvr') remember('tab', t); // Hilfe, Einstellungen, Aufnahmen werden nicht gemerkt: nach dem Neuladen wieder die Senderliste
+  remember('tab', t);
   for (const [key, id] of [['all', '#tabAll'], ['fav', '#tabFav'], ['guide', '#tabGuide'], ['help', '#tabHelp'], ['settings', '#tabSettings'], ['dvr', '#tabDvr']]) {
     $(id).classList.toggle('on', t === key);
     $(id).setAttribute('aria-selected', String(t === key));
@@ -436,7 +437,11 @@ function setTab(t) {
   $('main').classList.toggle('settings-mode', t === 'settings');
   $('main').classList.toggle('dvr-mode', t === 'dvr');
   if (window.dashTick) dashTick();
-  if (t === 'guide') { gFrom = guideStart(); loadGuide(); } else if (t === 'help') loadHelp(); else if (t !== 'settings' && t !== 'dvr') applyFilters(false);
+  if (t === 'guide') { gFrom = guideStart(); loadGuide(); }
+  else if (t === 'help') loadHelp();
+  else if (t === 'settings') { loadNetworks(); loadPlexAddr(); loadBoxCard(); loadLogging(); loadLists(); loadDvrSettings(); }
+  else if (t === 'dvr') { setDvrView(dvrView, false); loadDvrSettings(); loadRecordings(); }
+  else applyFilters(false);
 }
 // Unter-Tabs in Hilfe und Einstellungen: jede Karte trägt data-sub, sichtbar ist nur die der gewählten Seite
 function setSub(root, sub, save = true) {
@@ -460,8 +465,8 @@ for (const root of ['help', 'settings']) {
 }
 $('#tabGuide').onclick = () => setTab('guide');
 $('#tabHelp').onclick = () => setTab('help');
-$('#tabSettings').onclick = () => { setTab('settings'); loadNetworks(); loadPlexAddr(); loadBoxCard(); loadLogging(); loadLists(); loadDvrSettings(); };
-$('#tabDvr').onclick = () => { setTab('dvr'); loadDvrSettings(); loadRecordings(); };
+$('#tabSettings').onclick = () => setTab('settings');
+$('#tabDvr').onclick = () => setTab('dvr');
 $('#tabAll').onclick = () => setTab('all');
 $('#tabFav').onclick = () => setTab('fav');
 $('#sort').addEventListener('change', (e) => { sortMode = e.target.value; remember('sortMode', sortMode); applyFilters(true); });
@@ -1227,11 +1232,23 @@ const DVR_GROUPS = [
 let recordings = [];
 let seriesRules = [];
 let dvrShows = [];
+let dvrLoaded = false;
 let dvrView = 'shows';
 let selectedShowKey = null;
 const seriesSeason = new Map();     // show key -> chosen season
 let selectedMovieId = null;
 let dvrEnrichTriggered = false;
+try {
+  const sv = localStorage.getItem('dvr.view');
+  if (['shows', 'movies', 'unclassified', 'plan'].includes(sv)) dvrView = sv;
+  selectedShowKey = localStorage.getItem('dvr.show') || null;
+  selectedMovieId = localStorage.getItem('dvr.movie') || null;
+} catch (_) { /* egal */ }
+function saveDvrNav() {
+  remember('dvr.view', dvrView);
+  remember('dvr.show', selectedShowKey || '');
+  remember('dvr.movie', selectedMovieId || '');
+}
 
 /** 'S03E07', 'E4123', 'S03E07 (Teil 2)' from season/episode/part (the server's label if it has one). */
 function epLabel(r) {
@@ -1241,10 +1258,11 @@ function epLabel(r) {
   return (r.season != null ? `S${p(r.season)}` : '') + (r.episode != null ? `E${p(r.episode)}` : '') + (r.part ? ` (${t('dvr.series.part', { n: r.part })})` : '');
 }
 
-function setDvrView(view) {
+function setDvrView(view, save = true) {
   dvrView = view;
   if (view !== 'shows') selectedShowKey = null;
   if (view !== 'movies') selectedMovieId = null;
+  if (save) saveDvrNav();
   for (const btn of document.querySelectorAll('.dvrhub-btn')) {
     btn.classList.toggle('on', btn.dataset.dvrview === view);
   }
@@ -1263,13 +1281,17 @@ document.querySelector('.dvrhub')?.addEventListener('click', (e) => {
   setDvrView(btn.dataset.dvrview);
 });
 
+let dvrPollTimer = null;
+
 async function loadRecordings() {
+  if (dvrPollTimer) { clearTimeout(dvrPollTimer); dvrPollTimer = null; }
   try {
     [recordings, seriesRules, dvrShows] = await Promise.all([
       api('/api/dvr/recordings'),
       api('/api/dvr/series'),
       api('/api/dvr/shows').catch(() => null),
     ]);
+    dvrLoaded = true;
   } catch (_) { recordings = []; seriesRules = []; dvrShows = []; }
   if (!Array.isArray(dvrShows)) dvrShows = [];
   for (const r of recordings) {
@@ -1278,6 +1300,11 @@ async function loadRecordings() {
     }
   }
   renderDvrViews();
+  const busy = recordings.some((r) =>
+    r.ads_status === 'pending' || r.ads_status === 'running' ||
+    r.markers_status === 'pending' || r.markers_status === 'running'
+  );
+  if (busy) dvrPollTimer = setTimeout(loadRecordings, 2500);
   if (!dvrEnrichTriggered && dvrShows.some((s) => !s.poster_key && !s.overview)) {
     dvrEnrichTriggered = true;
     api('/api/dvr/shows/enrich', {}).then((enriched) => {
@@ -1289,10 +1316,21 @@ async function loadRecordings() {
 function recButtons(r, { showEdit = true } = {}) {
   const cancelable = r.status !== 'completed' && r.status !== 'failed';
   const live = r.status === 'recording' || r.status === 'remuxing';     // watch while it records (from the start)
+  const analyzing = r.ads_status === 'pending' || r.ads_status === 'running';
   return (r.status === 'completed' || live ? `<button class="primary small dvrplay" data-do="play" type="button"><svg viewBox="0 0 16 16"><path d="M4 2l10 6-10 6z"/></svg>${esc(live ? t('dvr.watchLive') : t('dvr.play'))}</button>` : '') +
-    (r.status === 'completed' ? `<button class="ghost small" data-do="reanalyze" type="button" title="${esc(t('dvr.reanalyze'))}">${esc(t('dvr.reanalyze'))}</button>` : '') +
+    (r.status === 'completed' ? `<button class="ghost small" data-do="reanalyze" type="button"${analyzing ? ' disabled' : ''} title="${esc(t('dvr.reanalyze'))}">${esc(analyzing ? t('dvr.analyzing') : t('dvr.reanalyze'))}</button>` : '') +
     (showEdit ? `<button class="ghost small" data-do="edit" type="button">${esc(t('meta.edit'))}</button>` : '') +
     `<button class="ghost small" data-do="del" type="button">${esc(cancelable ? t('dvr.cancel') : t('dvr.delete'))}</button>`;
+}
+
+function markerBadgesHtml(r) {
+  if (!r || r.status !== 'completed') return '';
+  const items = [];
+  if (r.preroll && r.preroll.end > r.preroll.start) items.push(`<span class="mbadge mbadge-preroll">${esc(t('dvr.seg.preroll'))}</span>`);
+  if (r.intro && r.intro.end > r.intro.start) items.push(`<span class="mbadge mbadge-intro">${esc(t('dvr.seg.intro'))}</span>`);
+  if (Array.isArray(r.ads) && r.ads.length) items.push(`<span class="mbadge mbadge-ad">${esc(t('dvr.seg.ad'))} (${r.ads.length})</span>`);
+  if (r.credits && r.credits.end > r.credits.start) items.push(`<span class="mbadge mbadge-credits">${esc(t('dvr.seg.credits'))}</span>`);
+  return items.length ? `<div class="mbadges">${items.join('')}</div>` : '';
 }
 
 function posterHtml(posterKey, title, fallbackSub = '') {
@@ -1323,7 +1361,7 @@ function renderShowsView() {
   const detail = $('#dvrShowDetail');
   const activeShow = selectedShowKey ? dvrShows.find((s) => s.key === selectedShowKey) : null;
   if (!activeShow) {
-    selectedShowKey = null;
+    if (dvrLoaded) { selectedShowKey = null; saveDvrNav(); }
     grid.hidden = false;
     detail.hidden = true;
     if (!dvrShows.length) {
@@ -1346,6 +1384,12 @@ function renderShowsView() {
     .sort((a, b) => (a.season ?? 9999) - (b.season ?? 9999) || (a.episode ?? 1e9) - (b.episode ?? 1e9) || a.start - b.start);
   const seasons = [...new Set(eps.map((r) => r.season ?? -1))];
   let cur = seriesSeason.get(activeShow.key);
+  if (cur === undefined) {
+    try {
+      const raw = localStorage.getItem('dvr.season.' + activeShow.key);
+      if (raw !== null && raw !== '') cur = Number(raw);
+    } catch (_) { /* egal */ }
+  }
   if (!seasons.includes(cur)) cur = seasons.length ? Math.max(...seasons) : null;
   const rule = activeShow.rule;
   const stats = [activeShow.year, t('dvr.series.have', { n: activeShow.completed }), activeShow.scheduled ? t('dvr.series.planned', { n: activeShow.scheduled }) : '',
@@ -1356,6 +1400,7 @@ function renderShowsView() {
   const rows = eps.filter((r) => (r.season ?? -1) === cur).map((r) =>
     `<div class="dvrrow eprow" data-id="${esc(r.id)}"><div class="dvrname">${epLabel(r) ? `<span class="eplabel">${esc(epLabel(r))}</span> ` : ''}<b>${esc(r.sub_title || r.title)}</b>` +
     `<small>${fmtDateTime(r.start)} · ${esc(t('dvr.status.' + r.status))}${r.ep_source === 'tvmaze' ? ' · TVmaze' : ''}${r.repeat ? ' · ' + esc(t('dvr.series.repeat')) : ''}</small>` +
+    markerBadgesHtml(r) +
     (r.desc ? `<details><summary>${esc(t('dvr.series.desc'))}</summary><p class="epgdesc">${esc(r.desc)}</p></details>` : '') +
     `</div><div class="dvrbtns">${recButtons(r)}</div></div>`).join('');
 
@@ -1363,6 +1408,7 @@ function renderShowsView() {
     <div class="detail-top">
       <button type="button" class="ghost small" data-show-back="1"><svg class="svgic" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>${esc(t('dvr.nav.shows'))}</button>
       <div class="dvrbtns">
+        ${activeShow.completed > 0 ? `<button type="button" class="ghost small" data-show-markers="1">${esc(t('dvr.detectShowMarkers'))}</button>` : ''}
         <button type="button" class="ghost small" data-show-edit="1">${esc(t('meta.edit'))}</button>
         ${rule ? `<button class="ghost small" data-sdo="pause" type="button">${esc(rule.paused ? t('dvr.series.resume') : t('dvr.series.pause'))}</button>
         <button class="ghost small" data-sdo="del" type="button">${esc(t('dvr.series.remove'))}</button>` : ''}
@@ -1387,7 +1433,7 @@ function renderMoviesView(movies) {
   const detail = $('#dvrMovieDetail');
   const activeMovie = selectedMovieId ? movies.find((m) => m.id === selectedMovieId) : null;
   if (!activeMovie) {
-    selectedMovieId = null;
+    if (dvrLoaded) { selectedMovieId = null; saveDvrNav(); }
     grid.hidden = false;
     detail.hidden = true;
     if (!movies.length) {
@@ -1418,6 +1464,7 @@ function renderMoviesView(movies) {
       <div class="detail-info">
         <h3>${esc(activeMovie.title)}</h3>
         <p class="detail-sub">${esc(sub)}</p>
+        ${markerBadgesHtml(activeMovie)}
         ${activeMovie.desc ? `<p class="epgdesc">${esc(activeMovie.desc)}</p>` : ''}
       </div>
     </div>
@@ -1432,7 +1479,7 @@ function renderUnclassifiedView(list) {
     const items = rows.map((r) => {
       const chan = byId.get(r.channel_id);
       return `<div class="dvrrow" data-id="${esc(r.id)}"><div class="dvrname"><b>${esc(r.title)}</b>` +
-        `<small>${esc(chan ? chan.name : r.channel_name || r.channel_id)} · ${fmtDateTime(r.start_ts)} - ${fmtDateTime(r.stop_ts)} · ${esc(t('dvr.status.' + r.status))}</small></div>` +
+        `<small>${esc(chan ? chan.name : r.channel_name || r.channel_id)} · ${fmtDateTime(r.start_ts)} - ${fmtDateTime(r.stop_ts)} · ${esc(t('dvr.status.' + r.status))}</small>${markerBadgesHtml(r)}</div>` +
         `<div class="dvrbtns">${recButtons(r)}</div></div>`;
     }).join('');
     return `<h4>${esc(t('dvr.group.' + key))}</h4>${items}`;
@@ -1478,8 +1525,10 @@ async function handleRecAction(doAct, recId) {
   const rec = recordings.find((r) => r.id === recId);
   if (doAct === 'play') return openRecording(recId);
   if (doAct === 'edit' && rec) return openMetaEditor({ mode: 'recording', rec });
-  if (doAct === 'reanalyze') await api(`/api/dvr/recordings/${recId}/detect-ads`, {});
-  else if (doAct === 'del') await api(`/api/dvr/recordings/${recId}`, undefined, 'DELETE');
+  if (doAct === 'reanalyze') {
+    await api(`/api/dvr/recordings/${recId}/detect-ads`, {});
+    say(t('dvr.reanalyzeStarted'));
+  } else if (doAct === 'del') await api(`/api/dvr/recordings/${recId}`, undefined, 'DELETE');
   await loadRecordings();
 }
 
@@ -1487,17 +1536,37 @@ $('#dvrViewShows').addEventListener('click', async (e) => {
   const card = e.target.closest('[data-show-key]');
   if (card && !e.target.closest('#dvrShowDetail')) {
     selectedShowKey = card.dataset.showKey;
+    saveDvrNav();
     renderShowsView();
     return;
   }
-  if (e.target.closest('[data-show-back]')) { selectedShowKey = null; renderShowsView(); return; }
+  if (e.target.closest('[data-show-back]')) { selectedShowKey = null; saveDvrNav(); renderShowsView(); return; }
   if (e.target.closest('[data-show-edit]')) {
     const s = dvrShows.find((x) => x.key === selectedShowKey);
     if (s) openMetaEditor({ mode: 'show', show: s });
     return;
   }
+  const showMarkersBtn = e.target.closest('[data-show-markers]');
+  if (showMarkersBtn && selectedShowKey) {
+    showMarkersBtn.disabled = true;
+    try {
+      const res = await api(`/api/dvr/shows/${encodeURIComponent(selectedShowKey)}/detect-markers`, {});
+      say(t('dvr.detectShowMarkersDone', { n: res.updated ?? 0 }));
+      await loadRecordings();
+    } catch (err) {
+      say(err.message, true);
+      showMarkersBtn.disabled = false;
+    }
+    return;
+  }
   const tab = e.target.closest('[data-season]');
-  if (tab) { seriesSeason.set(selectedShowKey, Number(tab.dataset.season)); renderShowsView(); return; }
+  if (tab) {
+    const sNum = Number(tab.dataset.season);
+    seriesSeason.set(selectedShowKey, sNum);
+    remember('dvr.season.' + selectedShowKey, String(sNum));
+    renderShowsView();
+    return;
+  }
   const sdo = e.target.closest('[data-sdo]')?.dataset.sdo;
   const rdo = e.target.closest('[data-do]');
   const ruleId = e.target.closest('[data-rule]')?.dataset.rule;
@@ -1511,6 +1580,7 @@ $('#dvrViewShows').addEventListener('click', async (e) => {
       if (!confirm(t('dvr.series.confirmRemove', { title: rule.title }))) return;
       await api(`/api/dvr/series/${ruleId}`, undefined, 'DELETE');
       selectedShowKey = null;
+      saveDvrNav();
       await loadRecordings();
     } else if (rdo) {
       await handleRecAction(rdo.dataset.do, rdo.closest('[data-id]').dataset.id);
@@ -1522,11 +1592,13 @@ $('#dvrViewMovies').addEventListener('click', async (e) => {
   const card = e.target.closest('[data-movie-id]');
   if (card && !e.target.closest('#dvrMovieDetail')) {
     selectedMovieId = card.dataset.movieId;
+    saveDvrNav();
     renderMoviesView(recordings.filter((r) => r.media_type === 'movie'));
     return;
   }
   if (e.target.closest('[data-movie-back]')) {
     selectedMovieId = null;
+    saveDvrNav();
     renderMoviesView(recordings.filter((r) => r.media_type === 'movie'));
     return;
   }
@@ -1678,10 +1750,91 @@ $('#metaDlgForm').addEventListener('submit', async (e) => {
 function fmtDateTime(s) { return new Date(s * 1000).toLocaleString(locale(), { dateStyle: 'short', timeStyle: 'short' }); }
 let recHls = null;
 let recAds = [];
-let activeAd = null;
+let recMarkers = [];
+let activeMarker = null;
+let recNextEp = null;
+let recAutoSkipped = new Set();
+let recNextTimer = null;
+let recNextCountdown = 0;
 let recIdleTimer = null;
 let recDragging = false;
 let currentRecId = null;
+function buildRecMarkers(r) {
+  const out = [];
+  if (r.preroll && r.preroll.end > r.preroll.start) {
+    out.push({ kind: 'preroll', start: r.preroll.start, end: r.preroll.end, key: `preroll:${r.preroll.start}:${r.preroll.end}` });
+  }
+  if (r.intro && r.intro.end > r.intro.start) {
+    out.push({ kind: 'intro', start: r.intro.start, end: r.intro.end, key: `intro:${r.intro.start}:${r.intro.end}` });
+  }
+  for (const a of (Array.isArray(r.ads) ? r.ads : [])) {
+    if (a && a.end > a.start) {
+      out.push({ kind: 'ad', start: a.start, end: a.end, key: `ad:${a.start}:${a.end}` });
+    }
+  }
+  if (r.credits && r.credits.end > r.credits.start) {
+    out.push({ kind: 'credits', start: r.credits.start, end: r.credits.end, key: `credits:${r.credits.start}:${r.credits.end}` });
+  }
+  return out;
+}
+function cancelRecNextCountdown() {
+  if (recNextTimer) { clearInterval(recNextTimer); recNextTimer = null; }
+  recNextCountdown = 0;
+  if ($('#recSkipCancel')) $('#recSkipCancel').hidden = true;
+}
+function startRecNextEpisode() {
+  cancelRecNextCountdown();
+  const next = recNextEp;
+  if (!next || !$('#recDlg').open) return;
+  const idx = recordings.findIndex((x) => x.id === next.id);
+  if (idx >= 0) recordings[idx] = next;
+  else recordings.push(next);
+  openRecording(next.id);
+}
+function findActiveMarker(tSec) {
+  // Priority on overlap: ad > preroll > intro > credits
+  for (const kind of ['ad', 'preroll', 'intro', 'credits']) {
+    const m = recMarkers.find((x) => x.kind === kind && tSec >= x.start && tSec < x.end - 1);
+    if (m) return m;
+  }
+  return null;
+}
+function markerLabel(m) {
+  if (m.kind === 'preroll') return `${t('dvr.skipPreroll')} ▶▶`;
+  if (m.kind === 'intro') return `${t('dvr.skipIntro')} ▶▶`;
+  if (m.kind === 'credits') {
+    if (recNextEp) {
+      const ep = epLabel(recNextEp);
+      const base = recNextCountdown > 0 ? t('dvr.nextEpIn', { s: recNextCountdown }) : t('dvr.nextEp');
+      return `${ep ? `${base} (${ep})` : base} ▶▶`;
+    }
+    return `${t('dvr.skipCredits')} ▶▶`;
+  }
+  return `${t('dvr.skipAd')} ▶▶`;
+}
+function shouldAutoSkip(kind) {
+  if (!dvrSettings) return false;
+  if (kind === 'ad') return !!dvrSettings.auto_skip_ads;
+  if (kind === 'preroll') return !!dvrSettings.auto_skip_preroll;
+  if (kind === 'intro') return !!dvrSettings.auto_skip_intro;
+  if (kind === 'credits') return !!dvrSettings.auto_skip_credits;
+  return false;
+}
+function executeSkipMarker(m) {
+  if (!m) return;
+  recAutoSkipped.add(m.key);
+  cancelRecNextCountdown();
+  if (m.kind === 'credits' && recNextEp) {
+    startRecNextEpisode();
+    return;
+  }
+  const v = $('#recVideo');
+  const dur = v.duration;
+  v.currentTime = Number.isFinite(dur) ? Math.min(dur, m.end) : m.end;
+  activeMarker = null;
+  $('#recSkipAd').hidden = true;
+  if ($('#recSkipBar')) $('#recSkipBar').hidden = true;
+}
 function fmtRecTime(sec) {
   if (!Number.isFinite(sec) || sec < 0) return '0:00';
   const s = Math.floor(sec), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
@@ -1695,14 +1848,14 @@ function recTouchControls() {
 }
 function renderRecTimeline() {
   const adsEl = $('#recTimeAds'), dur = $('#recVideo').duration;
-  if (!recAds.length || !Number.isFinite(dur) || dur <= 0) {
+  if (!recMarkers.length || !Number.isFinite(dur) || dur <= 0) {
     adsEl.innerHTML = '';
     return;
   }
-  adsEl.innerHTML = recAds.map((a) => {
-    const left = Math.max(0, Math.min(100, (a.start / dur) * 100));
-    const width = Math.max(0.4, Math.min(100 - left, ((a.end - a.start) / dur) * 100));
-    return `<span class="rectime-ad" style="left:${left.toFixed(2)}%;width:${width.toFixed(2)}%"></span>`;
+  adsEl.innerHTML = recMarkers.map((m) => {
+    const left = Math.max(0, Math.min(100, (m.start / dur) * 100));
+    const width = Math.max(0.4, Math.min(100 - left, ((m.end - m.start) / dur) * 100));
+    return `<span class="rectime-${m.kind}" style="left:${left.toFixed(2)}%;width:${width.toFixed(2)}%"></span>`;
   }).join('');
 }
 function updateRecVolUI() {
@@ -1729,8 +1882,40 @@ function updateSkipAd() {
   } else {
     $('#recTime').textContent = `${fmtRecTime(tSec)} / 0:00`;
   }
-  activeAd = recAds.find((a) => tSec >= a.start && tSec < a.end - 1) || null;
-  $('#recSkipAd').hidden = !activeAd;
+  const m = findActiveMarker(tSec);
+  if (!m) {
+    if (activeMarker) cancelRecNextCountdown();
+    activeMarker = null;
+    $('#recSkipAd').hidden = true;
+    if ($('#recSkipBar')) $('#recSkipBar').hidden = true;
+    return;
+  }
+  if (!recDragging && !v.paused && shouldAutoSkip(m.kind) && !recAutoSkipped.has(m.key)) {
+    if (m.kind === 'credits' && recNextEp) {
+      if (!recNextTimer) {
+        recNextCountdown = 5;
+        if ($('#recSkipCancel')) $('#recSkipCancel').hidden = false;
+        recNextTimer = setInterval(() => {
+          recNextCountdown -= 1;
+          if (recNextCountdown <= 0) {
+            recAutoSkipped.add(m.key);
+            startRecNextEpisode();
+          } else if (activeMarker) {
+            $('#recSkipAd').textContent = markerLabel(activeMarker);
+          }
+        }, 1000);
+      }
+    } else {
+      executeSkipMarker(m);
+      return;
+    }
+  }
+  activeMarker = m;
+  const btn = $('#recSkipAd');
+  btn.dataset.kind = m.kind;
+  btn.textContent = markerLabel(m);
+  btn.hidden = false;
+  if ($('#recSkipBar')) $('#recSkipBar').hidden = false;
 }
 function toggleRecPlay() {
   const v = $('#recVideo');
@@ -1798,9 +1983,11 @@ $('#recTimeline').addEventListener('pointermove', (e) => {
   const frac = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
   if (Number.isFinite(dur) && dur > 0) {
     const tip = $('#recTimeTip');
+    const sec = frac * dur;
+    const hit = findActiveMarker(sec);
     tip.hidden = false;
     tip.style.left = `${(frac * 100).toFixed(2)}%`;
-    tip.textContent = fmtRecTime(frac * dur);
+    tip.textContent = hit ? `${fmtRecTime(sec)} · ${t(`dvr.seg.${hit.kind}`)}` : fmtRecTime(sec);
   }
   if (recDragging) seekRecFromClientX(e.clientX);
 });
@@ -1813,20 +2000,30 @@ $('#recTimeline').addEventListener('pointerup', (e) => {
 });
 $('#recTimeline').addEventListener('pointerleave', () => { $('#recTimeTip').hidden = true; });
 $('#recSkipAd').onclick = () => {
-  if (!activeAd) return;
-  $('#recVideo').currentTime = activeAd.end;
-  activeAd = null;
-  $('#recSkipAd').hidden = true;
+  if (!activeMarker) return;
+  executeSkipMarker(activeMarker);
 };
+if ($('#recSkipCancel')) {
+  $('#recSkipCancel').onclick = () => {
+    if (activeMarker) recAutoSkipped.add(activeMarker.key);
+    cancelRecNextCountdown();
+    if (activeMarker) $('#recSkipAd').textContent = markerLabel(activeMarker);
+  };
+}
 function openRecording(id) {
   const r = recordings.find((x) => x.id === id);
   if (!r) return;
   if (r.status === 'recording' || r.status === 'remuxing') return openLiveRecording(r);
   stopRecHls();
+  cancelRecNextCountdown();
   currentRecId = r.id;
   recAds = Array.isArray(r.ads) ? r.ads : [];
-  activeAd = null;
+  recMarkers = buildRecMarkers(r);
+  recAutoSkipped = new Set();
+  recNextEp = null;
+  activeMarker = null;
   $('#recSkipAd').hidden = true;
+  if ($('#recSkipBar')) $('#recSkipBar').hidden = true;
   $('#recTimeFill').style.width = '0%';
   $('#recTimeThumb').style.left = '0%';
   $('#recTimeBuf').style.width = '0%';
@@ -1839,14 +2036,29 @@ function openRecording(id) {
   $('#recDlg').showModal();
   recTouchControls();
   $('#recVideo').play().catch(() => {});
+  // Preload next episode for series credits skip
+  if (r.series_id || r.media_type === 'show') {
+    const curId = r.id;
+    api(`/api/dvr/recordings/${encodeURIComponent(curId)}/next`).then((data) => {
+      if (currentRecId === curId && data?.next) {
+        recNextEp = data.next;
+        if (activeMarker?.kind === 'credits') $('#recSkipAd').textContent = markerLabel(activeMarker);
+      }
+    }).catch(() => {});
+  }
 }
 /** A running recording: its HLS event playlist, from the start, seekable up to now (hls.js, or native in Safari). */
 function openLiveRecording(r) {
   stopRecHls();
+  cancelRecNextCountdown();
   currentRecId = r.id;
   recAds = [];
-  activeAd = null;
+  recMarkers = [];
+  recNextEp = null;
+  recAutoSkipped = new Set();
+  activeMarker = null;
   $('#recSkipAd').hidden = true;
+  if ($('#recSkipBar')) $('#recSkipBar').hidden = true;
   $('#recTimeAds').innerHTML = '';
   const url = `/recordings/${encodeURIComponent(r.id)}/live.m3u8`;
   const v = $('#recVideo');
@@ -1868,10 +2080,15 @@ function stopRecHls() { if (recHls) { recHls.destroy(); recHls = null; } }
 function closeRecording() {
   currentRecId = null;
   stopRecHls();
+  cancelRecNextCountdown();
   clearTimeout(recIdleTimer);
   recAds = [];
-  activeAd = null;
+  recMarkers = [];
+  recNextEp = null;
+  recAutoSkipped = new Set();
+  activeMarker = null;
   $('#recSkipAd').hidden = true;
+  if ($('#recSkipBar')) $('#recSkipBar').hidden = true;
   $('#recTimeAds').innerHTML = '';
   if (document.fullscreenElement === $('#recWrap')) document.exitFullscreen().catch(() => {});
   const v = $('#recVideo');
@@ -1879,7 +2096,7 @@ function closeRecording() {
   if ($('#recDlg').open) $('#recDlg').close();
 }
 $('#recDlgClose').onclick = closeRecording;
-$('#recDlg').addEventListener('close', () => { currentRecId = null; clearTimeout(recIdleTimer); stopRecHls(); const v = $('#recVideo'); v.pause(); v.removeAttribute('src'); v.load(); });
+$('#recDlg').addEventListener('close', () => { currentRecId = null; cancelRecNextCountdown(); clearTimeout(recIdleTimer); stopRecHls(); const v = $('#recVideo'); v.pause(); v.removeAttribute('src'); v.load(); });
 $('#recDlg').addEventListener('click', (e) => { if (e.target === $('#recDlg')) closeRecording(); });
 document.addEventListener('keydown', (e) => {
   if (!$('#recDlg').open) return;
@@ -1928,6 +2145,11 @@ $('#dvrSettingsSave').onclick = async () => {
       pad_start_min: $('#dvrSetPadStart').value === '' ? null : Number($('#dvrSetPadStart').value),
       pad_end_min: $('#dvrSetPadEnd').value === '' ? null : Number($('#dvrSetPadEnd').value),
       detect_ads: $('#dvrDetectAds').checked,
+      detect_markers: $('#dvrDetectMarkers')?.checked ?? true,
+      auto_skip_ads: $('#dvrAutoSkipAds')?.checked ?? false,
+      auto_skip_preroll: $('#dvrAutoSkipPreroll')?.checked ?? false,
+      auto_skip_intro: $('#dvrAutoSkipIntro')?.checked ?? false,
+      auto_skip_credits: $('#dvrAutoSkipCredits')?.checked ?? false,
       tmdb_api_key: $('#dvrTmdbKey')?.value ?? '',
       thetvdb_api_key: $('#dvrThetvdbKey')?.value ?? '',
     });

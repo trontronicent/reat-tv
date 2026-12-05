@@ -425,6 +425,11 @@ function renderDvrSettings() {
   $('#dvrSetPadStart').value = dvrSettings.pad_start_min;
   $('#dvrSetPadEnd').value = dvrSettings.pad_end_min;
   $('#dvrDetectAds').checked = dvrSettings.detect_ads !== false;
+  if ($('#dvrDetectMarkers')) $('#dvrDetectMarkers').checked = dvrSettings.detect_markers !== false;
+  if ($('#dvrAutoSkipAds')) $('#dvrAutoSkipAds').checked = !!dvrSettings.auto_skip_ads;
+  if ($('#dvrAutoSkipPreroll')) $('#dvrAutoSkipPreroll').checked = !!dvrSettings.auto_skip_preroll;
+  if ($('#dvrAutoSkipIntro')) $('#dvrAutoSkipIntro').checked = !!dvrSettings.auto_skip_intro;
+  if ($('#dvrAutoSkipCredits')) $('#dvrAutoSkipCredits').checked = !!dvrSettings.auto_skip_credits;
   if ($('#dvrTmdbKey')) $('#dvrTmdbKey').value = dvrSettings.tmdb_api_key || '';
   if ($('#dvrThetvdbKey')) $('#dvrThetvdbKey').value = dvrSettings.thetvdb_api_key || '';
   $('#dvrPadStart').placeholder = String(dvrSettings.pad_start_min);
