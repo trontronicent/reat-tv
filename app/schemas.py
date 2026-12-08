@@ -27,6 +27,11 @@ class RenameBody(BaseModel):
     name: str
 
 
+class ReplaceBody(BaseModel):
+    old: str
+    new: str
+
+
 class UrlBody(BaseModel):
     url: str
 
@@ -135,6 +140,8 @@ class DvrSettingsBody(BaseModel):
     auto_skip_credits: bool | None = None
     tmdb_api_key: str | None = None
     thetvdb_api_key: str | None = None
+    retry_threshold: int | None = None
+    retry_max: int | None = None
 
 
 class RecordingMetaPatchBody(BaseModel):

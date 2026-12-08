@@ -51,12 +51,13 @@ def test_dvr_settings_get_default_and_post_updates(env):
     assert body["pad_start_min"] == 5 and body["pad_end_min"] == 5
     assert body["dvr_dir"]   # non-empty default path
 
-    r2 = env.client.post("/api/dvr/settings", json={"pad_start_min": 7, "pad_end_min": 3})
+    r2 = env.client.post("/api/dvr/settings", json={"pad_start_min": 7, "pad_end_min": 3, "retry_threshold": 2, "retry_max": 4})
     assert r2.json() == {"dvr_dir": body["dvr_dir"], "pad_start_min": 7, "pad_end_min": 3,
                          "detect_ads": True, "detect_markers": True,
                          "auto_skip_ads": False, "auto_skip_preroll": False,
                          "auto_skip_intro": False, "auto_skip_credits": False,
-                         "tmdb_api_key": "", "thetvdb_api_key": ""}
+                         "tmdb_api_key": "", "thetvdb_api_key": "",
+                         "retry_threshold": 2, "retry_max": 4}
     assert env.client.get("/api/dvr/settings").json()["pad_start_min"] == 7
 
     r3 = env.client.post("/api/dvr/settings", json={

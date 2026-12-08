@@ -65,6 +65,8 @@ const SERVER_MSG = [
   [/^Quelle liefert keine Videodaten$/, 'srv.noVideo'],
   [/^Ende muss nach dem Start liegen$/, 'srv.dvrBadRange'],
   [/^Aufnahme nicht gefunden$/, 'srv.dvrNotFound'],
+  [/^Kein Favorit$/, 'srv.notFavorite'],
+  [/^Sender nicht in der aktuellen Liste$/, 'srv.notInList'],
 ];
 
 function detectLang() {

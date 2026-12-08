@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, Response
 
 from app.core import Core
-from app.dvr import DEFAULT_PAD_MIN, new_recording
+from app.dvr import DEFAULT_PAD_MIN, DEFAULT_RETRY_MAX, DEFAULT_RETRY_THRESHOLD, new_recording
 from app.metadata import norm_key, recording_kind
 from app.schemas import (
     DvrSettingsBody,
@@ -61,7 +61,9 @@ def build(c: Core) -> APIRouter:
                 "auto_skip_intro": bool(store.get_setting("dvr_auto_skip_intro", False)),
                 "auto_skip_credits": bool(store.get_setting("dvr_auto_skip_credits", False)),
                 "tmdb_api_key": store.get_setting("tmdb_api_key", ""),
-                "thetvdb_api_key": store.get_setting("thetvdb_api_key", "")}
+                "thetvdb_api_key": store.get_setting("thetvdb_api_key", ""),
+                "retry_threshold": int(store.get_setting("dvr_retry_threshold", DEFAULT_RETRY_THRESHOLD)),
+                "retry_max": int(store.get_setting("dvr_retry_max", DEFAULT_RETRY_MAX))}
 
     @router.post("/api/dvr/settings")
     def set_dvr_settings(body: DvrSettingsBody):
@@ -87,6 +89,10 @@ def build(c: Core) -> APIRouter:
             store.set_setting("tmdb_api_key", body.tmdb_api_key.strip())
         if body.thetvdb_api_key is not None:
             store.set_setting("thetvdb_api_key", body.thetvdb_api_key.strip())
+        if body.retry_threshold is not None:
+            store.set_setting("dvr_retry_threshold", max(0, int(body.retry_threshold)))
+        if body.retry_max is not None:
+            store.set_setting("dvr_retry_max", max(0, int(body.retry_max)))
         return get_dvr_settings()
 
     @router.get("/api/dvr/recordings/{rec_id}")
@@ -158,6 +164,9 @@ def build(c: Core) -> APIRouter:
         rec = store.get_recording(rec_id)
         if rec is not None and rec.get("series_id"):
             c.series.skip(rec)            # scheduled: don't bring it back; finished: counts as seen
+        elif rec is not None and rec.get("replaces_id") and rec.get("status") in ("scheduled", "warming"):
+            if store.get_recording(rec["replaces_id"]) is not None:
+                store.update_recording(rec["replaces_id"], retry_disabled=True)
         if not c.dvr.cancel(rec_id):
             raise HTTPException(404, "Aufnahme nicht gefunden")
         return {"ok": True}

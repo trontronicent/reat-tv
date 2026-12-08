@@ -26,8 +26,11 @@ WARMUP_SECONDS = 60          # the relay must be past its slate/ramp-up phase at
 MIN_OUTPUT_BYTES = 100_000   # a remuxed file smaller than this means the source never really delivered anything
 STOP_TIMEOUT = 10            # seconds to let ffmpeg end gracefully before killing it
 DEFAULT_PAD_MIN = 5          # default pre/post padding (minutes) for scheduled recordings
+DEFAULT_RETRY_THRESHOLD = 1  # minimum stream interruptions before auto-replanning (0 = disabled)
+DEFAULT_RETRY_MAX = 3        # max automatic retry attempts per episode / movie (0 = disabled)
 REMUX_TIMEOUT = 120
-MAX_RESTARTS = 5             # how often a dead recording ffmpeg is restarted (into a new part file) before giving up
+RESTART_PAUSES = (10, 20, 40, 60)   # seconds before the next ffmpeg restart while the source keeps failing (then 60 s)
+RAN_FINE_S = 120             # a part that ran this long was fine: the next failure starts the pauses from the beginning
 LIVE_SEGMENT_S = 4           # HLS segment length of the "watch while recording" copy
 LIVE_KEEP_S = 2 * 3600       # the live copy stays this long after the recording ended (someone may still watch it)
 
@@ -53,6 +56,13 @@ def new_recording(channel_id: str, title: str, start: int, stop: int, *, channel
         "error": None,
         "created_at": now if now is not None else int(time.time()),
     }
+
+
+def recording_interruptions(rec: dict) -> int:
+    """Total stream interruptions (relay stalls + ffmpeg restarts) recorded for this recording."""
+    if rec.get("stalls") is None and rec.get("restarts") is None:
+        return int(rec.get("interruptions") or 0)      # written by older versions
+    return int(rec.get("stalls") or 0) + int(rec.get("restarts") or 0)
 
 
 def media_tags(rec: dict) -> list[str]:
@@ -92,9 +102,14 @@ class DvrScheduler:
         self._popen, self._run, self._clock = popen, run, clock
         self._procs: dict[str, object] = {}     # recording id -> ffmpeg process handle, while "recording"
         self._logs: dict[str, object] = {}      # recording id -> open ffmpeg stderr log file
-        self._restarts: dict[str, int] = {}     # recording id -> how often its ffmpeg was restarted
+        self._parts: dict[str, int] = {}        # recording id -> number of the part file ffmpeg writes now
+        self._quick_fails: dict[str, int] = {}  # recording id -> restarts in a row whose ffmpeg died soon
+        self._retry_at: dict[str, int] = {}     # recording id -> no ffmpeg restart before this time
+        self._part_started: dict[str, int] = {} # recording id -> when the current ffmpeg was started
+        self._remuxing: set[str] = set()        # remux running right now (a "remuxing" outside it is left from a restart)
         self._ad_lock = asyncio.Lock()
         self._ad_tasks: set[asyncio.Task] = set()
+        self._finish_tasks: set[asyncio.Task] = set()   # remuxes running in the background (see _start_finish)
 
     def _stream_url(self, channel_id: str) -> str:
         return f"http://127.0.0.1:{self.settings.app_port}/stream/{channel_id}.m3u8"
@@ -113,13 +128,32 @@ class DvrScheduler:
     def _part_paths(self, rec_id: str) -> list[Path]:
         """All .ts parts of a recording on disk, in order: <id>.ts, <id>.part1.ts, <id>.part2.ts ..."""
         d = self.recordings_dir()
-        cands = [d / f"{rec_id}.ts", *[d / f"{rec_id}.part{i}.ts" for i in range(1, MAX_RESTARTS + 1)]]
-        return [p for p in cands if p.is_file()]
+        parts = []
+        for p in d.glob(f"{rec_id}.part*.ts"):
+            num = p.name[len(rec_id) + len(".part"):-len(".ts")]
+            if num.isdigit():
+                parts.append((int(num), p))
+        first = d / f"{rec_id}.ts"
+        return ([first] if first.is_file() else []) + [p for _, p in sorted(parts)]
+
+    def _next_part(self, rec_id: str) -> int:
+        """Number of the next part file: after every part on disk (also those from before an app restart)."""
+        on_disk = 0
+        for p in self._part_paths(rec_id):
+            name = p.name[len(rec_id):]
+            on_disk = max(on_disk, int(name[len(".part"):-len(".ts")]) if name.startswith(".part") else 0)
+        return max(on_disk, self._parts.get(rec_id, 0)) + 1
+
+    def _forget(self, rec_id: str) -> None:
+        for d in (self._parts, self._quick_fails, self._retry_at, self._part_started):
+            d.pop(rec_id, None)
 
     def live_dir(self, rec_id: str) -> Path:
         return self.recordings_dir() / f"{rec_id}.live"
 
     def _start_recording(self, rec: dict, part: int = 0) -> None:
+        self._parts[rec["id"]] = part
+        self._part_started[rec["id"]] = int(self._clock())
         name = f"{rec['id']}.ts" if part == 0 else f"{rec['id']}.part{part}.ts"
         out = self.recordings_dir() / name
         self.live_dir(rec["id"]).mkdir(exist_ok=True)
@@ -227,6 +261,15 @@ class DvrScheduler:
             if rec is None or (rec["status"] in ("completed", "failed") and now - rec["stop_ts"] > LIVE_KEEP_S):
                 shutil.rmtree(d, ignore_errors=True)
 
+    def record_stall(self, channel_id: str) -> int:
+        """Count a relay stall on all recordings currently running on `channel_id`."""
+        hits = 0
+        for rec in self.store.recordings():
+            if rec.get("status") == "recording" and rec.get("channel_id") == channel_id:
+                self.store.update_recording(rec["id"], stalls=int(rec.get("stalls") or 0) + 1)
+                hits += 1
+        return hits
+
     async def tick(self) -> None:
         now = int(self._clock())
         if not getattr(self, "_ads_backfilled", False):
@@ -236,10 +279,17 @@ class DvrScheduler:
             self._cleaned = now
             await asyncio.to_thread(self._clean_live, now)
         for rec in self.store.recordings():
+            if rec["status"] == "remuxing" and rec["id"] not in self._remuxing:
+                log.warning("DVR %s: was left in remuxing (app restarted), finishing it now", rec["id"])
+                self._start_finish(rec)
+                continue
             if rec["status"] not in ("scheduled", "warming", "recording"):
                 continue
             proc = self._procs.get(rec["id"])
-            alive = proc.poll() is None if proc is not None else None
+            if proc is not None:
+                alive = proc.poll() is None
+            else:      # recording without a known ffmpeg: the app was restarted meanwhile, nothing writes the file
+                alive = False if rec["status"] == "recording" else None
             nxt = next_status(rec, now, process_alive=alive)
             if nxt is None:
                 if rec["status"] == "warming":
@@ -249,24 +299,69 @@ class DvrScheduler:
                 self.store.update_recording(rec["id"], status="warming")
             elif nxt == "recording":
                 self._start_recording(rec)
-                self.store.update_recording(rec["id"], status="recording")
+                self.store.update_recording(rec["id"], status="recording", stalls=0, restarts=0)
             elif nxt == "remuxing":
-                if alive is False and now < rec["stop_ts"] and self._restarts.get(rec["id"], 0) < MAX_RESTARTS:
-                    n = self._restarts[rec["id"]] = self._restarts.get(rec["id"], 0) + 1
-                    log.warning("DVR %s: ffmpeg ended early (exit %s), restarting as part %d",
-                                rec["id"], proc.poll(), n)
-                    self._stop_recording(rec["id"])
-                    self._start_recording(rec, part=n)
+                if alive is False and now < rec["stop_ts"]:
+                    self._restart(rec, proc, now)
                     continue
                 self._stop_recording(rec["id"])
-                self._restarts.pop(rec["id"], None)
-                self.store.update_recording(rec["id"], status="remuxing")
-                status, path, error = await asyncio.to_thread(self._remux, rec)
-                if status == "completed" and path and self.store.get_setting("dvr_detect_ads", True):
-                    self.store.update_recording(rec["id"], status=status, file_path=path, error=error, ads_status="pending")
-                    self.schedule_ad_detection(rec["id"])
-                else:
-                    self.store.update_recording(rec["id"], status=status, file_path=path, error=error)
+                self._start_finish(rec)
+
+    def _start_finish(self, rec: dict) -> None:
+        """Remux in its own task: a remux can take up to REMUX_TIMEOUT, and meanwhile the next tick must still
+        start due recordings and restart dead ffmpegs. Marked as remuxing right away, so no tick starts it twice."""
+        self._forget(rec["id"])
+        self._remuxing.add(rec["id"])
+        self.store.update_recording(rec["id"], status="remuxing")
+        task = asyncio.create_task(self._finish(rec))
+        self._finish_tasks.add(task)
+        task.add_done_callback(self._finish_tasks.discard)
+
+    async def settle(self) -> None:
+        """Wait for the remuxes running now (tests, shutdown paths)."""
+        while self._finish_tasks:
+            await asyncio.gather(*list(self._finish_tasks), return_exceptions=True)
+
+    def _restart(self, rec: dict, proc, now: int) -> None:
+        """ffmpeg is gone before the end: a new part file, with growing pauses while the source keeps failing
+        (a short outage must not use up the attempts; it keeps trying until the end of the recording)."""
+        rec_id = rec["id"]
+        if proc is not None:
+            self._stop_recording(rec_id)        # reaps the dead process, closes its log
+            started = self._part_started.get(rec_id)
+            if started is not None and now - started >= RAN_FINE_S:
+                self._quick_fails.pop(rec_id, None)
+                self._retry_at.pop(rec_id, None)
+        if now < self._retry_at.get(rec_id, 0):
+            return                              # still pausing; the next tick looks again
+        n = self._next_part(rec_id)
+        fails = self._quick_fails[rec_id] = self._quick_fails.get(rec_id, 0) + 1
+        self._retry_at[rec_id] = now + RESTART_PAUSES[min(fails, len(RESTART_PAUSES)) - 1]
+        if proc is not None:
+            log.warning("DVR %s: ffmpeg ended early (exit %s), restarting as part %d", rec_id, proc.poll(), n)
+        else:
+            log.warning("DVR %s: no ffmpeg after an app restart, continuing as part %d", rec_id, n)
+        cur = self.store.get_recording(rec_id) or rec
+        self.store.update_recording(rec_id, restarts=int(cur.get("restarts") or 0) + 1)
+        self._start_recording(rec, part=n)
+
+    async def _finish(self, rec: dict) -> None:
+        """Join the parts into the MP4 (worker thread) and set the final status."""
+        rec_id = rec["id"]
+        try:
+            status, path, error = await asyncio.to_thread(self._remux, rec)
+        except Exception as e:      # must not leave it in "remuxing" for good
+            log.exception("DVR %s: remux crashed", rec_id)
+            status, path, error = "failed", None, str(e)
+        finally:
+            self._remuxing.discard(rec_id)
+        if self.store.get_recording(rec_id) is None:
+            return                  # cancelled while the remux ran
+        if status == "completed" and path and self.store.get_setting("dvr_detect_ads", True):
+            self.store.update_recording(rec_id, status=status, file_path=path, error=error, ads_status="pending")
+            self.schedule_ad_detection(rec_id)
+        else:
+            self.store.update_recording(rec_id, status=status, file_path=path, error=error)
 
     def backfill_ads(self) -> None:
         """Resume pending/interrupted ad scans on startup when enabled."""
@@ -508,6 +603,7 @@ class DvrScheduler:
         if rec is None:
             return False
         self._stop_recording(rec_id)
+        self._forget(rec_id)
         path = rec.get("file_path")
         if path:
             Path(path).unlink(missing_ok=True)
@@ -517,7 +613,7 @@ class DvrScheduler:
         return True
 
     def shutdown(self) -> None:
-        for t in list(self._ad_tasks):
-            t.cancel()
+        for t in [*self._ad_tasks, *self._finish_tasks]:
+            t.cancel()      # an interrupted remux stays "remuxing" and is finished after the next start
         for rec_id in list(self._procs):
             self._stop_recording(rec_id)

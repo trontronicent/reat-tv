@@ -104,3 +104,14 @@ def test_recording_remove_and_missing_update_is_noop(tmp_path):
     s.add_recording({"id": "r1", "channel_id": "zdf", "title": "x", "status": "scheduled"})
     s.remove_recording("r1")
     assert Store(p).recordings() == []
+
+
+def test_recordings_are_copies_so_a_worker_thread_cannot_change_them_behind_the_lock(tmp_path):
+    from app.store import Store
+
+    s = Store(tmp_path / "store.json")
+    rec = {"id": "r1", "status": "scheduled"}
+    s.add_recording(rec)
+    rec["status"] = "changed"                       # the caller's dict is not the stored one
+    s.recordings()[0]["status"] = "changed too"
+    assert s.get_recording("r1")["status"] == "scheduled"

@@ -35,6 +35,7 @@ class RevalidatedStatic(StaticFiles):
 
 def start_background(c: Core) -> None:
     def on_stall(cid: str) -> None:
+        c.dvr.record_stall(cid)
         if stab := c.activity.record_stall(cid):
             c.store.set_stability(cid, stab)
             log.info("Stability: %s downgraded to %s (%s stalls)", cid, stab["cat"], stab["stalls"])
@@ -79,8 +80,14 @@ def start_background(c: Core) -> None:
         c.book.forget_idle()
 
     async def refresher():
+        before = {ch.id for ch in c.playlist.channels}
         if await asyncio.to_thread(c.playlist.refresh):
-            c.book.sync_favorites()
+            moved = c.book.sync_favorites()
+            log.info("Playlist refreshed: %d channels, %d moved to a new address", len(c.playlist.channels), len(moved))
+            new = {ch.id for ch in c.playlist.channels} - before
+            if moved or new & c.book.guide_relevant():
+                c.start_epg_refresh()      # the guide is keyed to the channel id: these need it now, not tomorrow
+            # other new ids (channels nobody watches yet) get their guide with the regular daily refresh
 
     async def epg_loop():
         await asyncio.to_thread(lambda: c.epg.refresh_if_stale(c.book.with_kept(), c.selected_countries(), prefs=c.epg_prefs()))

@@ -16,7 +16,7 @@ class Settings:
     cast_host: str = ""      # TV-Box (Google Cast): leer = in den Einstellungen wählen
     cast_name: str = ""
     ffmpeg: str = field(default_factory=lambda: shutil.which("ffmpeg") or "ffmpeg")
-    refresh_hours: int = 24
+    refresh_hours: int = 12  # die Senderliste (GitHub) wird so oft neu geholt; gewechselte Adressen ziehen dabei um
     idle_seconds: int = 30
     sr_python: str = ""      # Python mit PyTorch für die Stufe "Hochwertig" (leer = Stufe nicht verfügbar)
     sr_model: str = ""       # Modelldatei realesr-general-x4v3.pth

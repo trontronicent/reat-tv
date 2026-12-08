@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import dataclasses
+import logging
 import time
 
 from app.playlist import Channel, Playlist
 from app.store import Store
 
+log = logging.getLogger("channels")
 ACTIVE_TTL = 1800  # this long (seconds without a fetch) a running channel stays resolvable even after a list switch
 FIELDS = {f.name for f in dataclasses.fields(Channel)}
 
@@ -51,15 +53,75 @@ class ChannelBook:
     def with_kept(self) -> list[Channel]:
         return list(self.playlist.channels) + self.kept()
 
-    def sync_favorites(self) -> None:
+    def sync_favorites(self) -> list[tuple[str, str]]:
+        """-> [(old id, new id)] of favorites that moved to a new address in the current list."""
         by_url = {c.url: c.id for c in self.playlist.channels}
         for cid in self.store.favorites():                 # same URL, new id (rktv-plugin was added)
             meta = self.store.favorite_channel(cid) or {}
             new = by_url.get(meta.get("url"))
             if new and new != cid:
                 self.store.move_favorite(cid, new)
+        moved = []
+        missing = [cid for cid in self.store.favorites() if self.playlist.get(cid) is None]
+        if self.playlist.channels and missing:
+            index = self.index()                          # built once, not once per missing favorite
+            for cid in missing:                           # same channel, new address: the old one left the list
+                ch = self.successor(self.store.favorite_channel(cid) or {}, index)
+                if ch is not None:
+                    self.move(cid, ch)
+                    moved.append((cid, ch.id))
         favs = set(self.store.favorites())
         self.store.sync_favorites({c.id: c.as_dict() for c in self.playlist.channels if c.id in favs})
+        return moved
+
+    def index(self) -> tuple[dict[str, list[Channel]], dict[str, list[Channel]]]:
+        """Current list by normalized name and by tvg-id, for the successor search."""
+        by_name: dict[str, list[Channel]] = {}
+        by_tvg: dict[str, list[Channel]] = {}
+        for c in self.playlist.channels:
+            by_name.setdefault(_norm(c.name), []).append(c)
+            if tvg := _tvg(c.tvg_id):
+                by_tvg.setdefault(tvg, []).append(c)
+        return by_name, by_tvg
+
+    def candidates(self, meta: dict, index=None) -> list[tuple[int, Channel]]:
+        """Channels of the current list that could be this missing favorite: same name or same tvg-id, not a
+        favorite yet. -> [(score, channel)], best first (score 2: both match)."""
+        by_name, by_tvg = index or self.index()
+        name, tvg = _norm(meta.get("name") or ""), _tvg(meta.get("tvg_id"))
+        favs = set(self.store.favorites())
+        score: dict[str, int] = {}
+        found: dict[str, Channel] = {}
+        for c in [*(by_name.get(name, []) if name else []), *(by_tvg.get(tvg, []) if tvg else [])]:
+            if c.id not in favs:
+                score[c.id] = score.get(c.id, 0) + 1
+                found[c.id] = c
+        return sorted(((score[cid], c) for cid, c in found.items()), key=lambda x: -x[0])
+
+    def successor(self, meta: dict, index=None) -> Channel | None:
+        """The one channel in the current list that is this missing favorite under a new address: same name and
+        same tvg-id (when the old one had one), not a favorite yet. Ambiguous (two candidates) -> None."""
+        name, tvg = _norm(meta.get("name") or ""), _tvg(meta.get("tvg_id"))
+        if not name:
+            return None
+        hits = [c for _, c in self.candidates(meta, index)
+                if _norm(c.name) == name and (not tvg or _tvg(c.tvg_id) == tvg)]
+        return hits[0] if len(hits) == 1 else None
+
+    def guide_relevant(self) -> set[str]:
+        """Channel ids whose guide matters right away: favorites (Plex), series rules and planned recordings."""
+        ids = set(self.store.favorites())
+        ids |= {r.get("channel_id") for r in self.store.series_rules()}
+        ids |= {r.get("channel_id") for r in self.store.recordings() if r.get("status") in ("scheduled", "warming")}
+        ids.discard(None)
+        return ids
+
+    def move(self, old: str, ch: Channel) -> dict:
+        """Hand everything of channel `old` (favorite, Plex number, series rules, planned recordings) to `ch`."""
+        moved = self.store.move_channel(old, ch.id, ch.as_dict(), self.store.display_name(old, ch.name))
+        log.info("Channel %s moved to %s (%s): %d series rules, %d planned recordings",
+                 old, ch.id, ch.name, moved["rules"], moved["recordings"])
+        return moved
 
     def numbered(self) -> list[tuple[int, Channel]]:
         """Favorites with their fixed Plex number."""
@@ -82,3 +144,11 @@ class ChannelBook:
         if info := store.info_for(c.id):  # only for tested channels
             out["info"] = info
         return out
+
+
+def _norm(name: str) -> str:
+    return " ".join(name.casefold().split())
+
+
+def _tvg(tvg_id: str | None) -> str:
+    return (tvg_id or "").strip().lower()

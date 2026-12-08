@@ -59,10 +59,14 @@ async function api(path, body, method) {
 
 /* ---------- Dialoge im Look der App (statt prompt/confirm des Browsers) ---------- */
 // askText: Eingabe -> Text oder null (abgebrochen). askConfirm: Frage -> true/false.
-function dialog({ title, message, input, value, ok, cancel }) {
+// askChoice: Auswahl aus choices [{value, label}] -> value oder null.
+function dialog({ title, message, input, value, ok, cancel, choices }) {
   const d = $('#dlg');
-  if (d.open) return Promise.resolve(input ? null : false);
+  if (d.open) return Promise.resolve(input || choices ? null : false);
   const field = $('#dlgInput');
+  const pick = $('#dlgSelect');
+  pick.hidden = !choices;
+  pick.innerHTML = (choices || []).map((o) => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('');
   $('#dlgTitle').textContent = title;
   $('#dlgMsg').textContent = message || '';
   $('#dlgMsg').hidden = !message;
@@ -71,7 +75,7 @@ function dialog({ title, message, input, value, ok, cancel }) {
   $('#dlgOk').textContent = ok || 'OK';
   $('#dlgCancel').textContent = cancel || t('dlg.cancel');
   return new Promise((resolve) => {
-    let result = input ? null : false;
+    let result = input || choices ? null : false;
     const finish = () => {
       d.removeEventListener('close', finish);
       d.removeEventListener('click', backdrop);
@@ -79,7 +83,7 @@ function dialog({ title, message, input, value, ok, cancel }) {
       $('#dlgCancel').removeEventListener('click', abort);
       resolve(result);
     };
-    const submit = () => { result = input ? field.value : true; };       // method="dialog" schließt selbst
+    const submit = () => { result = choices ? pick.value : input ? field.value : true; };       // method="dialog" schließt selbst
     const abort = () => d.close();
     const backdrop = (e) => { if (e.target === d) d.close(); };           // Klick neben das Fenster
     d.addEventListener('close', finish);
@@ -87,11 +91,12 @@ function dialog({ title, message, input, value, ok, cancel }) {
     $('#dlgForm').addEventListener('submit', submit);
     $('#dlgCancel').addEventListener('click', abort);
     d.showModal();
-    if (input) { field.focus(); field.select(); } else $('#dlgOk').focus();
+    if (input) { field.focus(); field.select(); } else if (choices) pick.focus(); else $('#dlgOk').focus();
   });
 }
 const askText = (opts) => dialog({ ...opts, input: true });
 const askConfirm = (opts) => dialog({ ...opts, input: false });
+const askChoice = (opts) => dialog({ ...opts, input: false });
 
 function say(text, isErr) {
   const here = tab === 'settings' ? ['#msg', '#setmsg'] : tab === 'dvr' ? ['#msg', '#dvrmsg'] : ['#msg'];   // Hinweise zum Sender gehören zum Player, nicht in die Einstellungen/Aufnahmen
@@ -328,7 +333,9 @@ function rowHtml(c, i) {
     `<div class="acts">${arrows}<button class="ic play" data-act="watch" title="${esc(t('row.watch'))}" aria-label="${esc(t('row.watch'))}">${ICON_PLAY}</button>` +
     `<button class="ic cast" data-act="cast" title="${esc(!boxConfigured ? t('row.boxSetup') : boxOnline ? t('row.cast') : t('row.boxOff'))}" aria-label="${esc(t('row.cast'))}" ${castUsable() ? '' : 'disabled'}>${ICON_CAST}</button>` +
     `<button class="ic star${c.favorite ? ' on' : ''}" data-act="star" title="${esc(t('row.fav'))}" aria-label="${esc(t('row.fav'))}" aria-pressed="${!!c.favorite}">${c.favorite ? '★' : '☆'}</button>` +
-    `<button class="ic" data-act="edit" title="${esc(t('row.rename'))}" aria-label="${esc(t('row.rename'))}">✎</button></div>${epg}</div>`;
+    `<button class="ic" data-act="edit" title="${esc(t('row.rename'))}" aria-label="${esc(t('row.rename'))}">✎</button>` +
+    (c.kept && c.favorite ? `<button class="ic" data-act="replace" title="${esc(t('row.replace'))}" aria-label="${esc(t('row.replace'))}">⇄</button>` : '') +
+    `</div>${epg}</div>`;
 }
 
 function renderList() {
@@ -375,11 +382,26 @@ $('#list').addEventListener('click', async (e) => {
       await moveNextTo(c.id, view[i + 1].id, true);
     } else if (act === 'edit') {
       await renameChannel(c);
+    } else if (act === 'replace') {
+      await replaceChannel(c);
     } else if (!act) {
       await select(c);
     }
   } catch (err) { say(err.message, true); }
 });
+
+/* Ein Favorit ist aus der Liste verschwunden (neue Adresse): alles (Platz, Plex-Nummer, Serien, geplante Aufnahmen)
+   auf einen Sender der aktuellen Liste übertragen. Eindeutige Fälle erledigt der Server beim Listen-Update selbst. */
+async function replaceChannel(c) {
+  const cands = await api(`/api/channels/${encodeURIComponent(c.id)}/successors`);
+  if (!cands.length) { say(t('replace.none', { name: c.name }), true); return; }
+  const to = await askChoice({ title: t('replace.title', { name: c.name }), message: t('replace.msg'), ok: t('replace.ok'),
+    choices: cands.map((x) => ({ value: x.id, label: `${x.name}${x.host ? ' · ' + x.host : ''}` })) });
+  if (!to) return;
+  const r = await api('/api/channels/replace', { old: c.id, new: to });
+  say(t('replace.done', { rules: r.rules, recs: r.recordings }));
+  await loadAll();
+}
 
 async function renameChannel(c) {
   const n = await askText({ title: t('dlg.rename'), message: t('row.renamePrompt', { orig: c.original }), value: c.name, ok: t('dlg.save') });
@@ -1324,12 +1346,28 @@ function recButtons(r, { showEdit = true } = {}) {
 }
 
 function markerBadgesHtml(r) {
-  if (!r || r.status !== 'completed') return '';
+  if (!r) return '';
   const items = [];
-  if (r.preroll && r.preroll.end > r.preroll.start) items.push(`<span class="mbadge mbadge-preroll">${esc(t('dvr.seg.preroll'))}</span>`);
-  if (r.intro && r.intro.end > r.intro.start) items.push(`<span class="mbadge mbadge-intro">${esc(t('dvr.seg.intro'))}</span>`);
-  if (Array.isArray(r.ads) && r.ads.length) items.push(`<span class="mbadge mbadge-ad">${esc(t('dvr.seg.ad'))} (${r.ads.length})</span>`);
-  if (r.credits && r.credits.end > r.credits.start) items.push(`<span class="mbadge mbadge-credits">${esc(t('dvr.seg.credits'))}</span>`);
+  if (r.replaces_id) items.push(`<span class="mbadge mbadge-retry">${esc(t('dvr.int.replaces'))}</span>`);
+  const hasInt = r.interruptions != null || r.stalls != null || r.restarts != null;
+  if (hasInt && ['recording', 'remuxing', 'completed', 'failed'].includes(r.status)) {
+    const stalls = Number(r.stalls || 0);
+    const restarts = Number(r.restarts || 0);
+    const n = r.interruptions != null ? Number(r.interruptions) : stalls + restarts;
+    const tip = t('dvr.int.detail', { stalls, restarts });
+    if (n > 0) {
+      const label = n === 1 ? t('dvr.int.one') : t('dvr.int.many', { n });
+      items.push(`<span class="mbadge mbadge-warn" title="${esc(tip)}">${esc(label)}</span>`);
+    } else if (r.status === 'completed') {
+      items.push(`<span class="mbadge mbadge-ok" title="${esc(tip)}">${esc(t('dvr.int.none'))}</span>`);
+    }
+  }
+  if (r.status === 'completed') {
+    if (r.preroll && r.preroll.end > r.preroll.start) items.push(`<span class="mbadge mbadge-preroll">${esc(t('dvr.seg.preroll'))}</span>`);
+    if (r.intro && r.intro.end > r.intro.start) items.push(`<span class="mbadge mbadge-intro">${esc(t('dvr.seg.intro'))}</span>`);
+    if (Array.isArray(r.ads) && r.ads.length) items.push(`<span class="mbadge mbadge-ad">${esc(t('dvr.seg.ad'))} (${r.ads.length})</span>`);
+    if (r.credits && r.credits.end > r.credits.start) items.push(`<span class="mbadge mbadge-credits">${esc(t('dvr.seg.credits'))}</span>`);
+  }
   return items.length ? `<div class="mbadges">${items.join('')}</div>` : '';
 }
 
@@ -1441,7 +1479,9 @@ function renderMoviesView(movies) {
       return;
     }
     grid.innerHTML = `<div class="poster-grid">${movies.map((m) => {
-      const sub = [m.year, t('dvr.status.' + m.status)].filter(Boolean).join(' · ');
+      const n = Number(m.interruptions ?? ((m.stalls || 0) + (m.restarts || 0)));
+      const intText = n > 0 ? (n === 1 ? t('dvr.int.one') : t('dvr.int.many', { n })) : '';
+      const sub = [m.year, t('dvr.status.' + m.status), intText].filter(Boolean).join(' · ');
       return `<button type="button" class="poster-card" data-movie-id="${esc(m.id)}">
         <div class="poster-media">${posterHtml(m.poster_key, m.title)}</div>
         <div class="poster-meta"><b>${esc(m.title)}</b><small>${esc(sub)}</small></div>
@@ -1516,7 +1556,7 @@ function renderPlanView(planned) {
   box.innerHTML = planned.map((r) => {
     const chan = byId.get(r.channel_id);
     return `<div class="dvrrow" data-id="${esc(r.id)}"><div class="dvrname"><b>${esc(r.title)}</b>` +
-      `<small>${esc(chan ? chan.name : r.channel_name || r.channel_id)} · ${fmtDateTime(r.start_ts)} - ${fmtDateTime(r.stop_ts)} · ${esc(t('dvr.status.' + r.status))}</small></div>` +
+      `<small>${esc(chan ? chan.name : r.channel_name || r.channel_id)} · ${fmtDateTime(r.start_ts)} - ${fmtDateTime(r.stop_ts)} · ${esc(t('dvr.status.' + r.status))}</small>${markerBadgesHtml(r)}</div>` +
       `<div class="dvrbtns">${recButtons(r)}</div></div>`;
   }).join('');
 }
@@ -2144,6 +2184,8 @@ $('#dvrSettingsSave').onclick = async () => {
       dvr_dir: $('#dvrDir').value,
       pad_start_min: $('#dvrSetPadStart').value === '' ? null : Number($('#dvrSetPadStart').value),
       pad_end_min: $('#dvrSetPadEnd').value === '' ? null : Number($('#dvrSetPadEnd').value),
+      retry_threshold: !$('#dvrRetryThreshold') || $('#dvrRetryThreshold').value === '' ? null : Number($('#dvrRetryThreshold').value),
+      retry_max: !$('#dvrRetryMax') || $('#dvrRetryMax').value === '' ? null : Number($('#dvrRetryMax').value),
       detect_ads: $('#dvrDetectAds').checked,
       detect_markers: $('#dvrDetectMarkers')?.checked ?? true,
       auto_skip_ads: $('#dvrAutoSkipAds')?.checked ?? false,

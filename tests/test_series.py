@@ -64,6 +64,27 @@ def test_failed_recording_lets_the_repeat_be_planned():
     assert [r["start"] for r in new2] == [progs[1]["start"]]
 
 
+def test_failed_recording_is_not_restarted_on_the_running_airing():
+    progs = [prog(1, sub="Kristalle glänzen ewig", season=2, episode=20),
+             prog(9, sub="Kristalle glänzen ewig", season=2, episode=20, repeat=True)]
+    new, _, _ = run(rule(new_only=True), progs, [])
+    new[0]["status"] = "failed"
+    mid = NOW + int(1.5 * H)               # the first airing still runs: a fresh recording would be incomplete
+    new2, _, _ = run(rule(new_only=True), progs, new, now=mid)
+    assert [r["start"] for r in new2] == [progs[1]["start"]]   # the repeat, even with new_only
+    # the rescheduled one fails too, on its own airing: nothing piles up
+    new2[0]["status"] = "failed"
+    new3, _, _ = run(rule(new_only=True), progs, new + new2, now=NOW + int(9.5 * H))
+    assert new3 == []
+
+
+def test_short_completed_recording_is_not_restarted_on_the_running_airing():
+    progs = [prog(1, sub="Kristalle glänzen ewig", season=2, episode=20)]
+    new, _, _ = run(rule(), progs, [])
+    new[0].update(status="completed", duration=600)     # ffmpeg gave up early, 10 of 60 minutes
+    assert run(rule(), progs, new, now=NOW + int(1.5 * H))[0] == []
+
+
 def test_completed_counts_as_have_also_after_deletion_and_short_one_does_not():
     progs = [prog(9, sub="Kristalle glänzen ewig", season=2, episode=20)]
     done = {"id": "old", "series_id": "r1", "channel_id": CH, "status": "completed", "start": NOW - 50 * H,
@@ -161,3 +182,182 @@ def test_keep_last():
     recs = [{"id": str(i), "status": "completed", "start": i} for i in range(5)] + [{"id": "s", "status": "scheduled", "start": 99}]
     assert keep_last({"keep": 2}, recs) == ["2", "1", "0"]
     assert keep_last({"keep": 0}, recs) == []
+
+
+def test_series_reschedules_on_interruptions_and_respects_retry_max():
+    r = new_rule(CH, "Show", new_only=True, now=NOW)
+    p1 = prog(1, title="Show", sub="Pilot", season=1, episode=1)
+    first, _, _ = plan(r, [p1], [], NOW)
+    bad = dict(first[0], id="rec-bad", status="completed", interruptions=2, stalls=2, restarts=0)
+
+    repeat_airing = prog(5, title="Show", sub="Pilot", season=1, episode=1, repeat=True)
+    new, updates, _ = plan(r, [repeat_airing], [bad], NOW, retry_threshold=1, retry_max=2)
+    assert len(new) == 1
+    assert new[0]["replaces_id"] == "rec-bad"
+    assert ("rec-bad", {"retry_count": 1}) in updates
+
+    # When retry_max is reached, do not schedule another retry
+    exhausted = dict(bad, retry_count=2)
+    assert plan(r, [repeat_airing], [exhausted], NOW, retry_threshold=1, retry_max=2)[0] == []
+
+
+def test_series_planner_replaces_worse_and_discards_worse_retry(tmp_path):
+    from types import SimpleNamespace
+    from app.epgdb import EpgDb
+    from app.series import SeriesPlanner
+    from app.store import Store
+    from app.xmltv import Programme
+
+    store = Store(tmp_path / "store.json")
+    db = EpgDb(tmp_path / "epg.sqlite")
+
+    class FakeDvr:
+        def __init__(self):
+            self.cancelled = []
+        def cancel(self, rec_id):
+            self.cancelled.append(rec_id)
+            store.remove_recording(rec_id)
+            return True
+
+    dvr = FakeDvr()
+    rule = new_rule("de1", "Tatort", now=NOW)
+    store.add_series(rule)
+    db.replace_source("s", {"de1": "de1"}, [
+        Programme("de1", NOW + 3600, NOW + 7200, "Tatort", sub_title="Folge 1", season=1, episode=1),
+    ])
+    old_file = tmp_path / "old.mp4"
+    old_file.write_bytes(b"old")
+    store.add_recording({
+        "id": "old1", "channel_id": "de1", "title": "Tatort", "series_id": rule["id"],
+        "start": NOW - 7200, "stop": NOW - 3600, "start_ts": NOW - 7200, "stop_ts": NOW - 3600,
+        "status": "completed", "file_path": str(old_file), "duration": 3600.0,
+        "ep_keys": sorted(ep.identities("Tatort", "Folge 1", "", ep.Number(1, 1))), "ep_label": "S01E01",
+        "stalls": 3, "restarts": 0, "interruptions": 3, "retry_count": 0,
+    })
+
+    planner = SeriesPlanner(store, db, dvr, clock=lambda: NOW)
+    assert planner.run() == 1
+    recs = store.recordings()
+    retry = next(x for x in recs if x["id"] != "old1")
+    assert retry["replaces_id"] == "old1"
+
+    # Case 1: retry finishes with MORE interruptions -> discard retry, keep old1
+    store.update_recording(retry["id"], status="completed", duration=3600.0, interruptions=4, stalls=4, restarts=0)
+    planner.run()
+    assert store.get_recording("old1") is not None
+    assert store.get_recording(retry["id"]) is None
+
+    # Case 2: new retry finishes with FEWER interruptions -> replace old1
+    store.add_recording({
+        "id": "new2", "channel_id": "de1", "title": "Tatort", "series_id": rule["id"],
+        "start": NOW + 3600, "stop": NOW + 7200, "start_ts": NOW + 3600, "stop_ts": NOW + 7200,
+        "status": "completed", "duration": 3600.0, "replaces_id": "old1",
+        "ep_keys": sorted(ep.identities("Tatort", "Folge 1", "", ep.Number(1, 1))), "ep_label": "S01E01",
+        "stalls": 1, "restarts": 0, "interruptions": 1,
+    })
+    planner.run()
+    assert store.get_recording("old1") is None
+    assert store.get_recording("new2") is not None
+    assert store.get_recording("new2")["replaces_id"] is None
+
+
+def test_movie_retry_cross_channel_same_language_only(tmp_path):
+    from types import SimpleNamespace
+    from app.epgdb import EpgDb
+    from app.series import SeriesPlanner
+    from app.store import Store
+    from app.xmltv import Programme
+
+    store = Store(tmp_path / "store.json")
+    db = EpgDb(tmp_path / "epg.sqlite")
+
+    class FakeBook:
+        chans = {
+            "ard": SimpleNamespace(id="ard", name="ARD", country="de", group="DE", tvg_id="ard.de"),
+            "orf1": SimpleNamespace(id="orf1", name="ORF 1", country="at", group="AT", tvg_id="orf1.at"),
+            "bbc1": SimpleNamespace(id="bbc1", name="BBC One", country="uk", group="UK", tvg_id="bbc1.uk"),
+            "rts1": SimpleNamespace(id="rts1", name="RTS Un", country="ch", group="RTS", tvg_id="rts1.ch"),
+        }
+        def lookup(self, cid):
+            return self.chans.get(cid)
+
+    class FakeDvr:
+        def cancel(self, rec_id):
+            store.remove_recording(rec_id)
+            return True
+
+    db.replace_source("s", {"ard": "ard", "orf1": "orf1", "bbc1": "bbc1", "rts1": "rts1"}, [
+        Programme("bbc1", NOW + 1800, NOW + 7200, "Inception", year="2010"),
+        Programme("rts1", NOW + 2000, NOW + 7400, "Inception", year="2010"),
+        Programme("orf1", NOW + 3600, NOW + 9000, "Inception", year="2010"),
+    ])
+    store.add_recording({
+        "id": "mov1", "channel_id": "ard", "channel_name": "ARD", "title": "Inception",
+        "media_type": "movie", "year": "2010",
+        "start": NOW - 7200, "stop": NOW - 1800, "start_ts": NOW - 7200, "stop_ts": NOW - 1800,
+        "status": "completed", "duration": 5400.0, "stalls": 2, "restarts": 0, "interruptions": 2,
+    })
+
+    planner = SeriesPlanner(store, db, FakeDvr(), book=FakeBook(), clock=lambda: NOW)
+    assert planner.run() == 1
+    recs = store.recordings()
+    retry = next(r for r in recs if r["id"] != "mov1")
+    assert retry["channel_id"] == "orf1"   # skipped bbc1 (en) and rts1 (fr), picked orf1 (de)
+    assert retry["replaces_id"] == "mov1"
+
+
+def test_failed_airing_on_the_old_channel_id_is_not_restarted_after_a_move():
+    progs = [prog(1, sub="Kristalle glänzen ewig", season=2, episode=20)]
+    new, _, _ = run(rule(), progs, [])
+    new[0].update(status="failed", channel_id="old-address")    # recorded on the dead address, rule moved since
+    assert run(rule(), progs, new, now=NOW + int(1.5 * H))[0] == []
+
+
+def _movie_setup(tmp_path, progs):
+    from types import SimpleNamespace
+    from app.epgdb import EpgDb
+    from app.series import SeriesPlanner
+    from app.store import Store
+
+    store = Store(tmp_path / "store.json")
+    db = EpgDb(tmp_path / "epg.sqlite")
+    calls = []
+    window = db.programmes_in_window
+    db.programmes_in_window = lambda lo, hi: calls.append((lo, hi)) or window(lo, hi)
+
+    class FakeBook:
+        def lookup(self, cid):
+            return SimpleNamespace(id=cid, name=cid.upper(), country="de", group="DE", tvg_id=f"{cid}.de")
+
+    class FakeDvr:
+        def cancel(self, rec_id):
+            store.remove_recording(rec_id)
+            return True
+
+    db.replace_source("s", {"ard": "ard", "zdf": "zdf"}, progs)
+    store.add_recording({
+        "id": "mov1", "channel_id": "ard", "channel_name": "ARD", "title": "Inception", "media_type": "movie",
+        "start": NOW - 7200, "stop": NOW - 1800, "start_ts": NOW - 7200, "stop_ts": NOW - 1800,
+        "status": "completed", "duration": 5400.0, "stalls": 2, "restarts": 0,
+    })
+    return store, SeriesPlanner(store, db, FakeDvr(), book=FakeBook(), clock=lambda: NOW), calls
+
+
+def test_failed_movie_retry_is_dropped_and_the_old_recording_stays(tmp_path):
+    from app.xmltv import Programme
+
+    store, planner, _ = _movie_setup(tmp_path, [Programme("zdf", NOW + 3600, NOW + 9000, "Inception")])
+    assert planner.run() == 1
+    retry = next(r for r in store.recordings() if r["id"] != "mov1")
+    store.update_recording(retry["id"], status="failed", error="Quelle tot")
+    planner.run()
+    assert store.get_recording(retry["id"]) is None              # no dead entry left in the library
+    old = store.get_recording("mov1")
+    assert old is not None and old["retry_count"] == 1           # the attempt still counts
+
+
+def test_fruitless_movie_search_is_not_repeated_every_minute(tmp_path):
+    store, planner, calls = _movie_setup(tmp_path, [])
+    assert planner.run() == 0
+    assert planner.run() == 0
+    assert len(calls) == 1                                        # same movies, same slot: no second guide load

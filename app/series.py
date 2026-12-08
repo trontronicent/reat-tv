@@ -20,15 +20,61 @@ import uuid
 from collections import defaultdict
 
 from app import episodes as ep
-from app.dvr import DEFAULT_PAD_MIN, new_recording
+from app.dvr import (
+    DEFAULT_PAD_MIN,
+    DEFAULT_RETRY_MAX,
+    DEFAULT_RETRY_THRESHOLD,
+    new_recording,
+    recording_interruptions,
+)
+from app.playlist import country_from_tvg_id
 
 log = logging.getLogger("dvr")
 
 HORIZON = 48 * 3600          # plan this far ahead (the guide holds ~48 h)
 SAME_AIRING_S = 10 * 60      # a recording within this of an airing's start is that airing
 SHIFT_S = 3 * 3600           # ... or within this, when it also shares a strong identity (the guide moved it)
+MOVIE_SCAN_S = 15 * 60       # a fruitless guide search for movie retries is repeated at most this often
 MIN_COMPLETE = 0.8           # a recording counts as "have" from this share of the programme's length
 ACTIVE = ("scheduled", "warming", "recording", "remuxing")
+_LANG_GROUP = {
+    "de": "de", "at": "de",
+    "uk": "en", "gb": "en", "us": "en", "ca": "en", "au": "en", "ie": "en", "nz": "en",
+    "fr": "fr", "be": "fr", "lu": "fr",
+    "it": "it",
+    "es": "es", "mx": "es", "ar": "es",
+}
+_COPY_META_FIELDS = ("media_type", "poster_key", "tmdb_id", "thetvdb_id", "overview", "genres", "year")
+
+
+def channel_language(ch) -> str:
+    """Coarse language code ('de', 'en', 'fr', ...) for a Channel, or '' if unknown."""
+    if ch is None:
+        return ""
+    cc = (getattr(ch, "country", "") or "").strip().lower()
+    if not cc and getattr(ch, "tvg_id", ""):
+        cc = country_from_tvg_id(ch.tvg_id).lower()
+    if not cc:
+        return ""
+    if cc == "ch":
+        hint = f"{getattr(ch, 'group', '')} {getattr(ch, 'name', '')}".lower()
+        if any(w in hint for w in ("rts ", "rts1", "rts2", "léman", "leman", "romand", "franc", "suisse fr")):
+            return "fr"
+        if any(w in hint for w in ("rsi ", "rsi1", "rsi2", "ticino", "ital")):
+            return "it"
+        return "de"
+    return _LANG_GROUP.get(cc, cc)
+
+
+def same_language(book, cid_a: str, cid_b: str) -> bool:
+    """True if both channels share a known language (or are the exact same channel)."""
+    if cid_a == cid_b:
+        return True
+    if book is None:
+        return False
+    la = channel_language(book.lookup(cid_a))
+    lb = channel_language(book.lookup(cid_b))
+    return bool(la and lb and la == lb)
 
 
 def new_rule(channel_id: str, title: str, *, channel_name: str = "", match: str = "exact", new_only: bool = False,
@@ -84,18 +130,27 @@ def recording_counts(rec: dict) -> bool:
 
 
 def plan(rule: dict, programmes: list[dict], recordings: list[dict], now: int, *, learned=None, external=None,
-         pad: tuple[int, int] = (0, 0)) -> tuple[list[dict], list[tuple[str, dict]], dict]:
+         pad: tuple[int, int] = (0, 0), retry_threshold: int = 0, retry_max: int = 0) -> tuple[list[dict], list[tuple[str, dict]], dict]:
     """Pure: -> (new recordings, [(recording id, changed fields)], rule fields to update).
     `programmes`: the rule channel's guide rows; `recordings`: all recordings of this rule."""
     have: dict = dict(rule.get("have") or {})
     rule_changes: dict = {}
-    # 1. finished recordings that count become "have" (once)
+    # 1. finished recordings that count become "have" (once); imperfect ones stay eligible for a quality retry
+    retrying_recs: list[tuple[set[str], dict]] = []
+    active_keys: list[set[str]] = [set(r.get("ep_keys") or []) for r in recordings if r.get("status") in ACTIVE]
     for rec in recordings:
         if recording_counts(rec):
-            for k in rec.get("ep_keys") or []:
+            keys = set(rec.get("ep_keys") or [])
+            for k in keys:
                 if ep.strong({k}) and k not in have:
                     have[k] = {"label": rec.get("ep_label", ""), "rec": rec["id"], "at": now,
-                               "sub": _sub(rec.get("ep_keys") or [])}
+                               "sub": _sub(keys)}
+            if (retry_threshold > 0 and retry_max > 0 and not rec.get("retry_disabled")
+                    and not rec.get("replaces_id")
+                    and recording_interruptions(rec) >= retry_threshold
+                    and int(rec.get("retry_count") or 0) < retry_max
+                    and not any(same_episode(keys, ak) for ak in active_keys)):
+                retrying_recs.append((keys, rec))
     if have != (rule.get("have") or {}):
         rule_changes["have"] = have
     if rule.get("paused"):
@@ -105,8 +160,6 @@ def plan(rule: dict, programmes: list[dict], recordings: list[dict], now: int, *
     cands = []
     for p in programmes:
         if not title_matches(rule, p["title"]) or p["stop"] <= now + 60 or p["start"] > now + HORIZON:
-            continue
-        if rule.get("new_only") and p.get("repeat"):
             continue
         label_num, reliable = classify(p, learned, external)
         cands.append({"p": p, "num": label_num, "reliable": reliable,
@@ -146,24 +199,51 @@ def plan(rule: dict, programmes: list[dict], recordings: list[dict], now: int, *
             updates.append((match["id"], fields))
         owners.append(set(c["keys"]) | set(match.get("ep_keys") or []))
 
+    # 3b. airings a recording already tried and lost (failed, or ended too short): never start that airing again,
+    # a fresh recording would only catch the rest of it. The episode stays missing, so a later airing gets planned
+    # (a repeat too, with new_only), but each airing at most once.
+    dead = [r for r in recordings if r.get("status") not in ACTIVE and not recording_counts(r)]
+    lost_keys = [set(r.get("ep_keys") or []) for r in dead if r.get("ep_keys")]
+    for c in cands:
+        if "rec" in c:
+            continue
+        p = c["p"]
+        for r in dead:      # the same episode at the same time on another id: the channel moved to a new address
+            d = abs(r["start"] - p["start"])
+            same = same_episode(c["keys"], set(r.get("ep_keys") or []))
+            if (r["channel_id"] == rule["channel_id"] and (d <= SAME_AIRING_S or d <= SHIFT_S and same)
+                    or d <= SAME_AIRING_S and same):
+                c["lost"] = True
+                break
+
     # 4. schedule what's missing
     skipped = set(rule.get("skipped") or [])
     new: list[dict] = []
     by_rec: dict[str, set[str]] = defaultdict(set)
     for k, v in have.items():
+        if any(same_episode({k, *([v["sub"]] if v.get("sub") else [])}, rk) for rk, _ in retrying_recs):
+            continue
         by_rec[v.get("rec") or k].update({k, *([v["sub"]] if v.get("sub") else [])})
     owners += list(by_rec.values())
     for c in sorted(cands, key=lambda c: c["p"]["start"]):
-        if "rec" in c:
+        if "rec" in c or c.get("lost"):
             continue
         p = c["p"]
         if _airing(rule["channel_id"], p["start"]) in skipped:
             continue
         if any(same_episode(c["keys"], o) for o in owners):
             continue        # recorded already, or an earlier airing of the same episode is scheduled
+        retry_old = next((r for rk, r in retrying_recs if same_episode(c["keys"], rk)), None)
+        if (rule.get("new_only") and p.get("repeat") and retry_old is None
+                and not any(same_episode(c["keys"], lk) for lk in lost_keys)):
+            continue
         rec = new_recording(rule["channel_id"], p["title"], p["start"], p["stop"], channel_name=rule.get("channel_name", ""),
                             source="series", pad_start_min=pad[0], pad_end_min=pad[1], now=now)
         rec.update(series_id=rule["id"], **_meta(p, c))
+        if retry_old is not None:
+            rec["replaces_id"] = retry_old["id"]
+            updates.append((retry_old["id"], {"retry_count": int(retry_old.get("retry_count") or 0) + 1}))
+            retrying_recs = [(rk, r) for rk, r in retrying_recs if r["id"] != retry_old["id"]]
         new.append(rec)
         owners.append(set(c["keys"]))
     return new, updates, rule_changes
@@ -213,33 +293,111 @@ def media_duration(ffmpeg: str):
 class SeriesPlanner:
     """Runs `plan` for every rule against the store, the guide and the DVR (call from a worker thread)."""
 
-    def __init__(self, store, epgdb, dvr, *, probe_duration=None, lookup=None, clock=time.time):
+    def __init__(self, store, epgdb, dvr, *, probe_duration=None, lookup=None, book=None, clock=time.time):
         self.store, self.epgdb, self.dvr = store, epgdb, dvr
         self.lookup = lookup                  # app.episodelookup.EpisodeLookup or None
+        self.book = book                      # app.channels.ChannelBook or None (for cross-channel language match)
         self._probe = probe_duration          # path -> seconds or None
         self._clock = clock
+        self._movie_miss = None               # (movies wanting a retry, time slot) of the last fruitless guide search
 
     def run(self) -> int:
         """-> number of recordings scheduled."""
         now = int(self._clock())
         pad = (self.store.get_setting("dvr_pad_start_min", DEFAULT_PAD_MIN), self.store.get_setting("dvr_pad_end_min", DEFAULT_PAD_MIN))
+        retry_threshold = int(self.store.get_setting("dvr_retry_threshold", DEFAULT_RETRY_THRESHOLD))
+        retry_max = int(self.store.get_setting("dvr_retry_max", DEFAULT_RETRY_MAX))
+        all_recs = self.store.recordings()       # one read per run, not two per rule
+        self._probe_missing(all_recs)
+        by_rule: dict[str, list[dict]] = defaultdict(list)
+        for r in all_recs:
+            by_rule[r.get("series_id") or ""].append(r)
         added = 0
         for rule in self.store.series_rules():
             try:
-                added += self._run_rule(rule, now, pad)
+                added += self._run_rule(rule, now, pad, retry_threshold, retry_max, recs=by_rule.get(rule["id"], []))
             except Exception:
                 log.exception("series %s (%s): planning failed", rule.get("title"), rule.get("id"))
+        try:
+            added += self._run_movies(now, pad, retry_threshold, retry_max, recs=by_rule.get("", []))
+        except Exception:
+            log.exception("movie retry planning failed")
         return added
 
-    def _run_rule(self, rule: dict, now: int, pad: tuple[int, int]) -> int:
-        recs = [r for r in self.store.recordings() if r.get("series_id") == rule["id"]]
+    def _probe_missing(self, recs: list[dict]) -> None:
         for r in recs:      # how long the file really is (a restarted ffmpeg can leave gaps): decides "have"
             if r.get("status") == "completed" and "duration" not in r and r.get("file_path") and self._probe:
                 r["duration"] = self._probe(r["file_path"])
                 self.store.update_recording(r["id"], duration=r["duration"])
+
+    def _resolve_replacements(self, recs: list[dict], rule: dict | None = None) -> tuple[dict | None, set[str]]:
+        """Compare finished retry recordings (`replaces_id`) with the old recording; keep whichever has fewer
+        interruptions. A failed movie retry is dropped; its airing is remembered on the old recording so it is not
+        tried again. (A failed series retry stays: the planner reads lost airings from it.)
+        -> (rule with updated "have", ids of removed recordings)."""
+        rule_have = dict(rule.get("have") or {}) if rule else None
+        have_changed = False
+        removed: set[str] = set()
+        for rec in list(recs):
+            old_id = rec.get("replaces_id")
+            if not old_id or rec.get("status") not in ("completed", "failed"):
+                continue
+            if rec["status"] == "failed" and rule is not None:
+                continue
+            old = self.store.get_recording(old_id)
+            if old is None:
+                self.store.update_recording(rec["id"], replaces_id=None)
+                rec["replaces_id"] = None
+                continue
+            if rec["status"] == "failed":
+                log.info("DVR retry %s failed, keeping %s: %s", rec["id"], old_id, rec.get("error") or "")
+                tried = [*(old.get("retry_tried") or []), _airing(rec["channel_id"], rec["start"])]
+                self.store.update_recording(old_id, retry_tried=tried[-20:])
+                for r in recs:
+                    if r["id"] == old_id:
+                        r["retry_tried"] = tried[-20:]
+                self.dvr.cancel(rec["id"])
+                removed.add(rec["id"])
+                continue
+            better = recording_counts(rec) and recording_interruptions(rec) < recording_interruptions(old)
+            if better:
+                fields = {"replaces_id": None, "retry_count": int(old.get("retry_count") or 0)}
+                for k in _COPY_META_FIELDS:
+                    if not rec.get(k) and old.get(k):
+                        fields[k] = old[k]
+                self.store.update_recording(rec["id"], **fields)
+                rec.update(fields)
+                if rule_have is not None:
+                    for hk, hv in rule_have.items():
+                        if hv.get("rec") == old_id:
+                            hv["rec"] = rec["id"]
+                            have_changed = True
+                log.info("DVR retry %s replaced %s (%d -> %d interruptions)",
+                         rec["id"], old_id, recording_interruptions(old), recording_interruptions(rec))
+                self.dvr.cancel(old_id)
+                removed.add(old_id)
+            else:
+                log.info("DVR retry %s discarded (not better than %s: %d vs %d interruptions)",
+                         rec["id"], old_id, recording_interruptions(rec), recording_interruptions(old))
+                self.dvr.cancel(rec["id"])
+                removed.add(rec["id"])
+        if have_changed and rule is not None:
+            self.store.update_series(rule["id"], have=rule_have)
+            return {**rule, "have": rule_have}, removed
+        return rule, removed
+
+    def _run_rule(self, rule: dict, now: int, pad: tuple[int, int],
+                  retry_threshold: int = 0, retry_max: int = 0, recs: list[dict] | None = None) -> int:
+        if recs is None:
+            recs = [r for r in self.store.recordings() if r.get("series_id") == rule["id"]]
+            self._probe_missing(recs)
+        resolved, removed = self._resolve_replacements(recs, rule)
+        rule = resolved or rule
+        recs = [r for r in recs if r["id"] not in removed]
         progs = self.epgdb.channel_programmes(rule["channel_id"], now - 3 * 3600, now + HORIZON)
         new, updates, rule_changes = plan(rule, progs, recs, now, learned=self.epgdb.learned,
-                                          external=self.lookup.lookup if self.lookup else None, pad=pad)
+                                          external=self.lookup.lookup if self.lookup else None, pad=pad,
+                                          retry_threshold=retry_threshold, retry_max=retry_max)
         if rule_changes:
             self.store.update_series(rule["id"], **rule_changes)
         for rec_id, fields in updates:
@@ -257,6 +415,82 @@ class SeriesPlanner:
             log.info("series %s: deleting %s (keeps the newest %d)", rule["title"], rec_id, rule["keep"])
             self.dvr.cancel(rec_id)
         return len(new)
+
+    def _run_movies(self, now: int, pad: tuple[int, int], retry_threshold: int, retry_max: int,
+                    recs: list[dict] | None = None) -> int:
+        if retry_threshold <= 0 or retry_max <= 0:
+            return 0
+        if recs is None:
+            recs = [r for r in self.store.recordings() if not r.get("series_id")]
+            self._probe_missing(recs)
+        _, removed = self._resolve_replacements(recs)
+        recs = [r for r in recs if r["id"] not in removed]
+        pending_for = {r["replaces_id"] for r in recs if r.get("replaces_id") and r.get("status") in ACTIVE}
+        need_retry = [
+            r for r in recs
+            if r.get("status") == "completed"
+            and not r.get("retry_disabled")
+            and not r.get("replaces_id")
+            and r["id"] not in pending_for
+            and recording_interruptions(r) >= retry_threshold
+            and int(r.get("retry_count") or 0) < retry_max
+        ]
+        if not need_retry:
+            return 0
+        key = (frozenset(r["id"] for r in need_retry), now // MOVIE_SCAN_S)
+        if key == self._movie_miss:
+            return 0        # searched the guide for exactly these a moment ago and found nothing
+        by_title: dict[str, list[dict]] = defaultdict(list)       # in start order, as the query returns them
+        for p in self.epgdb.programmes_in_window(now + 60, now + HORIZON):
+            by_title[ep.norm(p["title"])].append(p)
+        existing_airings = {_airing(r["channel_id"], r["start"]) for r in recs}
+        existing_airings |= {a for r in recs for a in r.get("retry_tried") or []}     # failed retries, dropped
+        lang: dict[str, str] = {}
+
+        def language(cid: str) -> str:
+            if cid not in lang:
+                lang[cid] = channel_language(self.book.lookup(cid)) if self.book else ""
+            return lang[cid]
+
+        added = 0
+        for old in need_retry:
+            want_dur = max(0, old["stop"] - old["start"])
+            old_year = str(old.get("year") or "").strip()
+            match = None
+            for p in by_title.get(ep.norm(old["title"]), ()):
+                if _airing(p["channel_id"], p["start"]) in existing_airings:
+                    continue
+                if p["channel_id"] != old["channel_id"] and not (language(old["channel_id"])
+                                                                  and language(old["channel_id"]) == language(p["channel_id"])):
+                    continue
+                p_year = str(p.get("year") or "").strip()
+                if old_year and p_year and old_year != p_year:
+                    continue
+                p_dur = max(0, p["stop"] - p["start"])
+                if want_dur > 0 and not (0.65 * want_dur <= p_dur <= 1.5 * want_dur):
+                    continue
+                match = p
+                break
+            if match is None:
+                continue
+            ch = self.book.lookup(match["channel_id"]) if self.book else None
+            rec = new_recording(match["channel_id"], match["title"], match["start"], match["stop"],
+                                channel_name=ch.name if ch else match["channel_id"], source="retry",
+                                pad_start_min=pad[0], pad_end_min=pad[1], now=now)
+            rec["replaces_id"] = old["id"]
+            if old.get("media_type"):
+                rec["media_type"] = old["media_type"]
+            for k in ("year", "desc", "icon"):
+                if match.get(k) or old.get(k):
+                    rec[k] = match.get(k) or old.get(k)
+            self.store.add_recording(rec)
+            self.store.update_recording(old["id"], retry_count=int(old.get("retry_count") or 0) + 1)
+            existing_airings.add(_airing(match["channel_id"], match["start"]))
+            added += 1
+            log.info("movie retry: scheduled %s on %s at %s (replaces %s)",
+                     rec["title"], rec["channel_name"], rec["start"], old["id"])
+        self._movie_miss = key if not added else None
+        return added
 
     def skip(self, rec: dict) -> None:
         """The user removed a scheduled episode: remember the airing so the planner doesn't bring it back."""
@@ -286,7 +520,7 @@ def redundant_scheduled(rule: dict, recordings: list[dict]) -> list[str]:
     cancel: list[str] = []
     for r in live:
         keys = set(r.get("ep_keys") or [])
-        if r.get("status") == "scheduled" and any(same_episode(keys, o) for o in owners):
+        if r.get("status") == "scheduled" and not r.get("replaces_id") and any(same_episode(keys, o) for o in owners):
             cancel.append(r["id"])
         else:
             owners.append(keys)

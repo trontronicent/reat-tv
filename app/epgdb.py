@@ -150,6 +150,16 @@ class EpgDb:
                  "season": r[6], "episode": r[7], "part": r[8], "repeat": bool(r[9]), "icon": r[10], "year": r[11]}
                 for r in rows]
 
+    def programmes_in_window(self, lo: int, hi: int) -> list[dict]:
+        rows = self._rows(
+            f"SELECT m.channel_id, p.start, p.stop, p.title, p.desc, p.category, p.sub_title, p.season, p.episode, p.part, "
+            f"p.repeat, p.icon, p.year FROM {JOIN} "
+            "WHERE p.stop > ? AND p.start < ? ORDER BY p.start", (lo, hi))
+        return [{"channel_id": r[0], "start": r[1], "stop": r[2], "title": r[3], "desc": r[4], "category": r[5],
+                 "sub_title": r[6], "season": r[7], "episode": r[8], "part": r[9], "repeat": bool(r[10]),
+                 "icon": r[11], "year": r[12]}
+                for r in rows]
+
     def learn(self, items: list[tuple[str, str, Number]], now: int) -> None:
         """Remember season/episode per (series title, episode title) from a guide file."""
         rows = {}

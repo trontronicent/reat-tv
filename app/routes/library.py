@@ -6,13 +6,14 @@ import logging
 import shutil
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
 
 from app import logsetup
 from app.core import Core
 from app.playlist import Channel, is_web
-from app.schemas import FavBody, FilterBody, IdsBody, RenameBody, UrlBody
+from app.schemas import FavBody, FilterBody, IdsBody, RenameBody, ReplaceBody, UrlBody
 
 log = logging.getLogger("reat-tv")
 MAX_LISTS = 50                    # this many saved channel lists
@@ -61,6 +62,26 @@ def build(c: Core) -> APIRouter:
     def favorites_order(body: IdsBody):
         store.set_favorite_order(body.ids)
         return {"ok": True}
+
+    @router.get("/api/channels/{cid}/successors")
+    def successors(cid: str):
+        """Channels of the current list that could be this missing favorite: same name or same tvg-id, best first."""
+        meta = store.favorite_channel(cid)
+        if meta is None:
+            raise HTTPException(404, "Kein Favorit")
+        return [{"id": ch.id, "name": ch.name, "host": urlsplit(ch.url).hostname or ""}
+                for _, ch in book.candidates(meta) if ch.id != cid]
+
+    @router.post("/api/channels/replace")
+    def replace_channel(body: ReplaceBody):
+        if store.favorite_channel(body.old) is None:
+            raise HTTPException(404, "Kein Favorit")
+        ch = playlist.get(body.new)
+        if ch is None:
+            raise HTTPException(404, "Sender nicht in der aktuellen Liste")
+        moved = book.move(body.old, ch)
+        c.start_epg_refresh()
+        return {"ok": True, **moved}
 
     @router.post("/api/rename")
     def rename(body: RenameBody):

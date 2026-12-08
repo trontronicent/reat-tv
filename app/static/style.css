@@ -361,8 +361,8 @@ dialog[open] { animation: dlgin .16s ease-out; }
 #dlgForm { display: flex; flex-direction: column; gap: 12px; padding: 18px; }
 #dlgTitle { margin: 0; font: 500 16px/1.3 var(--head); color: var(--fg); }
 #dlgMsg { margin: 0; color: var(--mute); font-size: 13px; white-space: pre-line; overflow-wrap: anywhere; }
-#dlgMsg[hidden], #dlgInput[hidden] { display: none; }
-#dlgInput { width: 100%; }
+#dlgMsg[hidden], #dlgInput[hidden], #dlgSelect[hidden] { display: none; }
+#dlgInput, #dlgSelect { width: 100%; }
 .dlgbtns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 @media (prefers-reduced-motion: reduce) { dialog[open] { animation: none; } }
 #showDlg { width: min(92vw, 560px); }
@@ -690,6 +690,9 @@ dialog[open] { animation: dlgin .16s ease-out; }
 .mbadge-intro { color: #7dd3fc; background: rgba(56, 189, 248, 0.15); border-color: rgba(56, 189, 248, 0.35); }
 .mbadge-ad { color: #fde047; background: rgba(250, 204, 21, 0.14); border-color: rgba(250, 204, 21, 0.35); }
 .mbadge-credits { color: #c4b5fd; background: rgba(167, 139, 250, 0.16); border-color: rgba(167, 139, 250, 0.35); }
+.mbadge-ok { color: #86efac; background: rgba(34, 197, 94, 0.14); border-color: rgba(34, 197, 94, 0.32); }
+.mbadge-warn { color: #fca5a5; background: rgba(239, 68, 68, 0.16); border-color: rgba(239, 68, 68, 0.38); }
+.mbadge-retry { color: #93c5fd; background: rgba(59, 130, 246, 0.15); border-color: rgba(59, 130, 246, 0.35); }
 .rectime-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; z-index: 1; background: var(--cyan); pointer-events: none; }
 .rectime-thumb { position: absolute; top: 50%; left: 0; z-index: 3; width: 13px; height: 13px; border-radius: 50%; background: #fff; box-shadow: 0 0 6px rgba(0, 0, 0, 0.65); transform: translate(-50%, -50%) scale(0); transition: transform .12s ease; pointer-events: none; }
 .rectime:hover .rectime-thumb, .rectime.dragging .rectime-thumb { transform: translate(-50%, -50%) scale(1); }

@@ -55,7 +55,8 @@ class Store:
         return cid in self._d["favorites"]
 
     def favorites(self) -> list[str]:
-        return list(self._d["favorites"])
+        with self._lock:
+            return list(self._d["favorites"])
 
     def set_favorite(self, cid: str, on: bool, channel: dict | None = None) -> None:
         with self._lock:
@@ -99,6 +100,43 @@ class Store:
                 if old in self._d[table]:
                     self._d[table][new] = self._d[table].pop(old)
             self._save()
+
+    def move_channel(self, old: str, new: str, meta: dict | None = None, new_name: str = "") -> dict:
+        """The channel moved to a new address (new id): everything keyed to the old id follows - favorite position,
+        Plex number, custom name, playback settings, series rules and recordings not started yet. Finished recordings
+        keep the old id as history. -> counts of what moved."""
+        moved = {"rules": 0, "recordings": 0}
+        if not old or not new or old == new:
+            return moved
+        with self._lock:
+            favs = self._d["favorites"]
+            if old in favs:
+                at = favs.index(old)
+                favs[at] = new
+                self._d["favorites"] = [c for i, c in enumerate(favs) if c != new or i == at]
+            self._d["fav_meta"].pop(old, None)
+            if meta and new in self._d["favorites"]:
+                self._d["fav_meta"][new] = meta
+            for table in ("plex_nums", "names", "overrides"):
+                if old in self._d[table]:
+                    self._d[table][new] = self._d[table].pop(old)
+            self._d["offline"].pop(old, None)
+            for r in self._d["series"].values():
+                if r.get("channel_id") == old:
+                    r["channel_id"] = new
+                    if new_name:
+                        r["channel_name"] = new_name
+                    r["skipped"] = [f"{new}:{s[len(old) + 1:]}" if s.startswith(old + ":") else s
+                                    for s in r.get("skipped") or []]
+                    moved["rules"] += 1
+            for rec in self._d["recordings"].values():
+                if rec.get("channel_id") == old and rec.get("status") in ("scheduled", "warming"):
+                    rec["channel_id"] = new
+                    if new_name:
+                        rec["channel_name"] = new_name
+                    moved["recordings"] += 1
+            self._save()
+        return moved
 
     def set_favorite_order(self, ids: list[str]) -> None:
         """Set a custom order. Favorites not listed are appended at the end,
@@ -223,15 +261,18 @@ class Store:
 
     # DVR recordings: id -> dict (see docs/superpowers/specs/2026-11-04-dvr-recording-design.md)
     def recordings(self) -> list[dict]:
-        return list(self._d["recordings"].values())
+        """Copies: changes go through update_recording (the series planner runs in a worker thread)."""
+        with self._lock:
+            return [dict(r) for r in self._d["recordings"].values()]
 
     def get_recording(self, rec_id: str) -> dict | None:
-        rec = self._d["recordings"].get(rec_id)
-        return dict(rec) if rec else None
+        with self._lock:
+            rec = self._d["recordings"].get(rec_id)
+            return dict(rec) if rec else None
 
     def add_recording(self, rec: dict) -> None:
         with self._lock:
-            self._d["recordings"][rec["id"]] = rec
+            self._d["recordings"][rec["id"]] = dict(rec)
             self._save()
 
     def update_recording(self, rec_id: str, **fields) -> None:

@@ -424,6 +424,8 @@ function renderDvrSettings() {
   $('#dvrDir').value = dvrSettings.dvr_dir;
   $('#dvrSetPadStart').value = dvrSettings.pad_start_min;
   $('#dvrSetPadEnd').value = dvrSettings.pad_end_min;
+  if ($('#dvrRetryThreshold')) $('#dvrRetryThreshold').value = dvrSettings.retry_threshold ?? 1;
+  if ($('#dvrRetryMax')) $('#dvrRetryMax').value = dvrSettings.retry_max ?? 3;
   $('#dvrDetectAds').checked = dvrSettings.detect_ads !== false;
   if ($('#dvrDetectMarkers')) $('#dvrDetectMarkers').checked = dvrSettings.detect_markers !== false;
   if ($('#dvrAutoSkipAds')) $('#dvrAutoSkipAds').checked = !!dvrSettings.auto_skip_ads;

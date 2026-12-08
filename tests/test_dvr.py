@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import httpx
 
-from app.dvr import DvrScheduler, new_recording, next_status, WARMUP_SECONDS
+from app.dvr import DvrScheduler, new_recording, next_status, recording_interruptions, WARMUP_SECONDS
 from app.store import Store
 from tests.fakes import FakePopen, FakeRun
 
@@ -17,6 +17,14 @@ def make_scheduler(tmp_path, *, popen=None, run=None, clock=None, client=None):
     sched = DvrScheduler(store, client, settings, popen=popen or FakePopen(), run=run or FakeRun(),
                          clock=clock or (lambda: NOW))
     return store, sched
+
+
+def _tick(sched):
+    """One scheduler step, then wait for the remuxes it started (they run as background tasks)."""
+    async def step():
+        await sched.tick()
+        await sched.settle()
+    asyncio.run(step())
 
 
 def test_new_recording_applies_padding():
@@ -67,15 +75,15 @@ def test_tick_warms_then_starts_then_stops_and_remuxes_on_time(tmp_path):
           "file_path": None, "error": None, "created_at": NOW}
     store.add_recording(rec)
 
-    asyncio.run(sched.tick())  # 100s out: still "scheduled" (warmup window is 60s)
+    _tick(sched)  # 100s out: still "scheduled" (warmup window is 60s)
     assert store.get_recording("r1")["status"] == "scheduled"
 
     sched._clock = lambda: NOW + 50  # 50s out: inside the warmup window
-    asyncio.run(sched.tick())
+    _tick(sched)
     assert store.get_recording("r1")["status"] == "warming"
 
     sched._clock = lambda: NOW + 100  # start_ts reached
-    asyncio.run(sched.tick())
+    _tick(sched)
     assert store.get_recording("r1")["status"] == "recording"
     assert sched._popen.calls[0].cmd[:2] == ["ffmpeg", "-hide_banner"]
     assert "http://127.0.0.1:8201/stream/zdf.m3u8" in sched._popen.calls[0].cmd
@@ -83,7 +91,7 @@ def test_tick_warms_then_starts_then_stops_and_remuxes_on_time(tmp_path):
     assert out_arg.endswith("[f=mpegts]r1.ts") and "r1.live/index.m3u8" in out_arg     # tee: file + live HLS
 
     sched._clock = lambda: NOW + 200  # stop_ts reached
-    asyncio.run(sched.tick())
+    _tick(sched)
     rec_after = store.get_recording("r1")
     assert rec_after["status"] == "completed"
     assert rec_after["file_path"].endswith("r1.mp4")
@@ -99,7 +107,7 @@ def test_tick_marks_failed_when_remux_output_too_small(tmp_path):
           "start_ts": NOW, "stop_ts": NOW, "status": "recording",
           "file_path": None, "error": None, "created_at": NOW}
     store.add_recording(rec)
-    asyncio.run(sched.tick())
+    _tick(sched)
     rec_after = store.get_recording("r2")
     assert rec_after["status"] == "failed"
     assert rec_after["file_path"] is None
@@ -113,7 +121,7 @@ def test_tick_marks_failed_when_ffmpeg_exits_nonzero_on_remux(tmp_path):
           "start_ts": NOW, "stop_ts": NOW, "status": "recording",
           "file_path": None, "error": None, "created_at": NOW}
     store.add_recording(rec)
-    asyncio.run(sched.tick())
+    _tick(sched)
     rec_after = store.get_recording("r3")
     assert rec_after["status"] == "failed" and "boom" in rec_after["error"]
 
@@ -129,7 +137,7 @@ def test_tick_restarts_ffmpeg_into_new_part_when_it_died_early(tmp_path):
     proc = popen(["ffmpeg"])            # simulate the process that was already started for this recording
     sched._procs["r4"] = proc
     proc.returncode = 1                 # ffmpeg died on its own, long before stop_ts
-    asyncio.run(sched.tick())
+    _tick(sched)
     assert store.get_recording("r4")["status"] == "recording"
     assert sched._procs["r4"] is not proc          # a fresh ffmpeg took over
     assert sched._popen.calls[-1].cmd[-1].endswith("r4.part1.ts")
@@ -145,7 +153,7 @@ def test_failed_remux_keeps_the_raw_ts(tmp_path):
           "start_ts": NOW, "stop_ts": NOW, "status": "recording",
           "file_path": None, "error": None, "created_at": NOW}
     store.add_recording(rec)
-    asyncio.run(sched.tick())
+    _tick(sched)
     assert store.get_recording("r6")["status"] == "failed"
     assert ts.exists()
 
@@ -184,3 +192,164 @@ def test_shutdown_stops_every_running_process(tmp_path):
     sched.shutdown()
     assert sched._procs == {}
     assert all(p.terminated for p in popen.calls)
+
+
+def test_record_stall_counts_only_recording_on_channel(tmp_path):
+    store, sched = make_scheduler(tmp_path)
+    store.add_recording({"id": "rec1", "channel_id": "zdf", "title": "A", "source": "manual",
+                         "start": NOW, "stop": NOW + 600, "pad_start_min": 0, "pad_end_min": 0,
+                         "start_ts": NOW, "stop_ts": NOW + 600, "status": "recording",
+                         "file_path": None, "error": None, "created_at": NOW})
+    store.add_recording({"id": "warm1", "channel_id": "zdf", "title": "B", "source": "manual",
+                         "start": NOW + 60, "stop": NOW + 660, "pad_start_min": 0, "pad_end_min": 0,
+                         "start_ts": NOW + 60, "stop_ts": NOW + 660, "status": "warming",
+                         "file_path": None, "error": None, "created_at": NOW})
+    store.add_recording({"id": "other", "channel_id": "ard", "title": "C", "source": "manual",
+                         "start": NOW, "stop": NOW + 600, "pad_start_min": 0, "pad_end_min": 0,
+                         "start_ts": NOW, "stop_ts": NOW + 600, "status": "recording",
+                         "file_path": None, "error": None, "created_at": NOW})
+    assert sched.record_stall("zdf") == 1
+    assert sched.record_stall("zdf") == 1
+    r = store.get_recording("rec1")
+    assert r["stalls"] == 2 and recording_interruptions(r) == 2
+    assert store.get_recording("warm1").get("stalls") is None
+    assert store.get_recording("other").get("stalls") is None
+
+
+def test_restart_increments_restarts_and_interruptions(tmp_path):
+    popen = FakePopen()
+    store, sched = make_scheduler(tmp_path, popen=popen, clock=lambda: NOW + 10)
+    store.add_recording({"id": "r4", "channel_id": "zdf", "title": "x", "source": "manual",
+                         "start": NOW, "stop": NOW + 600, "pad_start_min": 0, "pad_end_min": 0,
+                         "start_ts": NOW, "stop_ts": NOW + 600, "status": "recording",
+                         "stalls": 1, "restarts": 0, "interruptions": 1,
+                         "file_path": None, "error": None, "created_at": NOW})
+    proc = popen(["ffmpeg"])
+    proc.returncode = 1
+    sched._procs["r4"] = proc
+    _tick(sched)
+    r = store.get_recording("r4")
+    assert (r["stalls"], r["restarts"], recording_interruptions(r)) == (1, 1, 2)
+
+
+def _running(rec_id, start, stop, status="recording"):
+    return {"id": rec_id, "channel_id": "zdf", "title": "x", "source": "manual", "start": start, "stop": stop,
+            "pad_start_min": 0, "pad_end_min": 0, "start_ts": start, "stop_ts": stop, "status": status,
+            "file_path": None, "error": None, "created_at": start}
+
+
+def test_recording_without_a_process_after_an_app_restart_continues_into_the_next_part(tmp_path):
+    store, sched = make_scheduler(tmp_path, clock=lambda: NOW)
+    d = tmp_path / "recordings"
+    d.mkdir()
+    (d / "r7.ts").write_bytes(b"x")
+    (d / "r7.part2.ts").write_bytes(b"x")          # written before the restart: must not be overwritten
+    store.add_recording(_running("r7", NOW - 600, NOW + 600))
+    _tick(sched)                      # fresh scheduler: knows no ffmpeg for r7
+    assert store.get_recording("r7")["status"] == "recording"
+    assert sched._popen.calls[-1].cmd[-1].endswith("r7.part3.ts")
+
+
+def test_recording_stuck_in_remuxing_after_an_app_restart_is_finished(tmp_path):
+    store, sched = make_scheduler(tmp_path, clock=lambda: NOW)
+    store.add_recording(_running("r8", NOW - 600, NOW - 10, status="remuxing"))
+    _tick(sched)
+    r = store.get_recording("r8")
+    assert r["status"] == "completed" and r["file_path"].endswith("r8.mp4")
+
+
+def test_dead_ffmpeg_is_restarted_with_growing_pauses_until_the_end_not_just_five_times(tmp_path):
+    popen = FakePopen()
+    t = [NOW]
+    store, sched = make_scheduler(tmp_path, popen=popen, clock=lambda: t[0])
+    store.add_recording(_running("r9", NOW - 10, NOW + 3600))
+    restarts_at = []
+    for step in range(0, 600, 5):                  # the source is dead for 10 minutes, ffmpeg dies at once
+        t[0] = NOW + step
+        if sched._procs.get("r9") is not None:
+            sched._procs["r9"].returncode = 1
+        n = len(popen.calls)
+        _tick(sched)
+        if len(popen.calls) > n:
+            restarts_at.append(step)
+    assert store.get_recording("r9")["status"] == "recording"     # still waiting for the source
+    gaps = [b - a for a, b in zip(restarts_at, restarts_at[1:])]
+    assert gaps[:4] == [10, 20, 40, 60] and max(gaps) == 60
+    assert len(restarts_at) > 5
+    t[0] = NOW + 3600                                               # the end: everything gets joined
+    _tick(sched)
+    assert store.get_recording("r9")["status"] in ("completed", "failed")
+
+
+def test_restart_pause_resets_after_ffmpeg_ran_fine_for_a_while(tmp_path):
+    popen = FakePopen()
+    t = [NOW]
+    store, sched = make_scheduler(tmp_path, popen=popen, clock=lambda: t[0])
+    store.add_recording(_running("r10", NOW - 10, NOW + 3600))
+    _tick(sched)                      # restart 1 (no process known)
+    t[0] = NOW + 5; sched._procs["r10"].returncode = 1
+    _tick(sched)                      # dies at once: wait 10 s
+    t[0] = NOW + 10
+    _tick(sched)                      # restart 2
+    t[0] = NOW + 1000; sched._procs["r10"].returncode = 1     # ran fine for a long time, then died
+    n = len(popen.calls)
+    _tick(sched)
+    assert len(popen.calls) == n + 1               # restarted right away, no leftover pause
+
+
+def test_part_files_beyond_five_are_joined(tmp_path):
+    _store, sched = make_scheduler(tmp_path)
+    d = sched.recordings_dir()
+    for name in ("r11.ts", "r11.part1.ts", "r11.part9.ts", "r11.part10.ts"):
+        (d / name).write_bytes(b"x")
+    assert [p.name for p in sched._part_paths("r11")] == ["r11.ts", "r11.part1.ts", "r11.part9.ts", "r11.part10.ts"]
+
+
+def test_a_long_remux_does_not_hold_up_the_next_recording(tmp_path):
+    import threading
+
+    release = threading.Event()
+    inner = FakeRun()
+
+    def slow_run(cmd, **kw):
+        release.wait(5)
+        return inner(cmd, **kw)
+
+    store, sched = make_scheduler(tmp_path, run=slow_run, clock=lambda: NOW)
+    store.add_recording(_running("done", NOW - 600, NOW - 10))       # ended: needs its remux
+    store.add_recording(_running("next", NOW, NOW + 600, status="warming"))
+
+    async def step():
+        await asyncio.wait_for(sched.tick(), 2)                       # returns while the remux still runs
+        assert store.get_recording("done")["status"] == "remuxing"
+        assert store.get_recording("next")["status"] == "recording"
+        await sched.tick()                                            # a second tick must not start it twice
+        release.set()
+        await sched.settle()
+
+    asyncio.run(step())
+    assert store.get_recording("done")["status"] == "completed"
+    assert sum("copy" in c for c in inner.calls) == 1                 # one remux, not two
+
+
+def test_cancelling_during_the_remux_leaves_no_recording_behind(tmp_path):
+    import threading
+
+    release = threading.Event()
+    inner = FakeRun()
+
+    def slow_run(cmd, **kw):
+        release.wait(5)
+        return inner(cmd, **kw)
+
+    store, sched = make_scheduler(tmp_path, run=slow_run, clock=lambda: NOW)
+    store.add_recording(_running("gone", NOW - 600, NOW - 10))
+
+    async def step():
+        await sched.tick()
+        sched.cancel("gone")
+        release.set()
+        await sched.settle()
+
+    asyncio.run(step())
+    assert store.get_recording("gone") is None
