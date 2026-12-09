@@ -18,7 +18,7 @@ from app.schemas import (
     SeriesPatchBody,
     ShowMetaPatchBody,
 )
-from app.series import new_rule
+from app.series import new_rule, retry_state
 
 NO_STORE = {"Cache-Control": "no-store"}
 SEGMENT_RE = re.compile(r"seg\d{5,6}\.ts")
@@ -30,12 +30,36 @@ def build(c: Core) -> APIRouter:
 
     @router.get("/api/dvr/recordings")
     def list_recordings():
+        threshold = int(store.get_setting("dvr_retry_threshold", DEFAULT_RETRY_THRESHOLD))
+        max_tries = int(store.get_setting("dvr_retry_max", DEFAULT_RETRY_MAX))
+        recs = store.recordings()
         out = []
-        for r in sorted(store.recordings(), key=lambda x: x["start_ts"]):
+        for r in sorted(recs, key=lambda x: x["start_ts"]):
             item = dict(r)
             item["media_type"] = recording_kind(item)
+            item["retry"] = retry_state(r, recs, threshold, max_tries)
             out.append(item)
         return out
+
+    @router.post("/api/dvr/recordings/{rec_id}/keep")
+    def keep_recording(rec_id: str):
+        """Keep this recording as it is: no automatic new attempt, a planned one is cancelled."""
+        rec = store.get_recording(rec_id)
+        if rec is None:
+            raise HTTPException(404, "Aufnahme nicht gefunden")
+        store.update_recording(rec_id, retry_disabled=True)
+        for r in store.recordings():
+            if r.get("replaces_id") == rec_id and r.get("status") in ("scheduled", "warming"):
+                c.dvr.cancel(r["id"])
+        return {"ok": True}
+
+    @router.post("/api/dvr/recordings/{rec_id}/retry")
+    def allow_retry(rec_id: str):
+        """Undo "keep": automatic new attempts are allowed again."""
+        if store.get_recording(rec_id) is None:
+            raise HTTPException(404, "Aufnahme nicht gefunden")
+        store.update_recording(rec_id, retry_disabled=False)
+        return {"ok": True}
 
     @router.post("/api/dvr/recordings")
     def create_recording(body: RecordingBody):

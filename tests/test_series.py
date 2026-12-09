@@ -1,5 +1,5 @@
 from app import episodes as ep
-from app.series import keep_last, new_rule, plan
+from app.series import keep_last, new_rule, plan, retry_state, superseded_failures
 
 NOW = 1_800_000_000
 H = 3600
@@ -361,3 +361,32 @@ def test_fruitless_movie_search_is_not_repeated_every_minute(tmp_path):
     assert planner.run() == 0
     assert planner.run() == 0
     assert len(calls) == 1                                        # same movies, same slot: no second guide load
+
+
+def test_failed_recording_is_cleaned_up_once_the_episode_was_recorded():
+    progs = [prog(1, sub="Kristalle glänzen ewig", season=2, episode=20),
+             prog(9, sub="Kristalle glänzen ewig", season=2, episode=20, repeat=True)]
+    first, _, _ = run(rule(), progs, [])
+    failed = dict(first[0], id="f", status="failed", file_path=None, stop_ts=progs[0]["stop"])
+    later = NOW + 3 * H
+    again, _, _ = run(rule(), progs, [failed], now=later)
+    assert superseded_failures([failed, *again], later) == []          # the repeat is only scheduled
+    assert retry_state(failed, [failed, *again], 1, 3)["state"] == "planned"
+    done = dict(again[0], id="ok", status="completed")
+    assert superseded_failures([failed, done], NOW + 11 * H) == ["f"]
+    assert superseded_failures([dict(failed, file_path="x.ts"), done], NOW + 11 * H) == []   # a file: user decides
+
+
+def test_retry_state_explains_what_happens_next():
+    p1 = prog(1, title="Show", sub="Pilot", season=1, episode=1)
+    first, _, _ = plan(new_rule(CH, "Show", now=NOW), [p1], [], NOW)
+    rec = dict(first[0], id="a", status="completed", stalls=0, restarts=1)
+    assert retry_state(dict(rec, restarts=0), [rec], 1, 3) is None
+    assert retry_state(rec, [rec], 0, 3) is None                       # retries switched off
+    assert retry_state(rec, [rec], 1, 3) == {"state": "searching", "tries": 0, "max": 3}
+    assert retry_state(dict(rec, retry_count=3), [rec], 1, 3)["state"] == "exhausted"
+    assert retry_state(dict(rec, retry_disabled=True), [rec], 1, 3)["state"] == "off"
+    retry = dict(rec, id="b", status="scheduled", replaces_id="a", start=NOW + 9 * H, channel_name="TELE 5")
+    st = retry_state(rec, [rec, retry], 1, 3)
+    assert st == {"state": "planned", "id": "b", "start": NOW + 9 * H, "channel_name": "TELE 5"}
+    assert retry_state(retry, [rec, retry], 1, 3) is None

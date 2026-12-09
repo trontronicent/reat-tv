@@ -75,6 +75,8 @@ def test_help_tab_is_shipped(env):
     assert "main.help-mode #help" in css and "main.help-mode #right" in css
 
 
-def test_help_tab_is_not_remembered_across_reloads(env):
+def test_every_tab_is_restored_after_a_reload(env):
+    # since 2.1 the open tab (also recordings, settings and help) survives a reload
     js = ui_js(env)
-    assert "if (t !== 'help' && t !== 'settings' && t !== 'dvr') remember('tab', t);" in js
+    assert "remember('tab', t);" in js
+    assert "['all', 'fav', 'guide', 'dvr', 'settings', 'help'].includes(savedTab)" in js

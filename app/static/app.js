@@ -1,5 +1,5 @@
 'use strict';
-let ROW = 66;             // Zeilenhöhe der Senderliste: kommt aus --row in style.css (am Handy höher)
+let ROW = 64;             // Zeilenhöhe der Senderliste: kommt aus --row in style.css (am Handy höher)
 const readRow = () => { const v = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--row')); if (v > 0) ROW = v; };
 const $ = (s) => document.querySelector(s);
 const esc = (t) => String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1341,6 +1341,10 @@ function recButtons(r, { showEdit = true } = {}) {
   const analyzing = r.ads_status === 'pending' || r.ads_status === 'running';
   return (r.status === 'completed' || live ? `<button class="primary small dvrplay" data-do="play" type="button"><svg viewBox="0 0 16 16"><path d="M4 2l10 6-10 6z"/></svg>${esc(live ? t('dvr.watchLive') : t('dvr.play'))}</button>` : '') +
     (r.status === 'completed' ? `<button class="ghost small" data-do="reanalyze" type="button"${analyzing ? ' disabled' : ''} title="${esc(t('dvr.reanalyze'))}">${esc(analyzing ? t('dvr.analyzing') : t('dvr.reanalyze'))}</button>` : '') +
+    (r.retry && (r.retry.state === 'searching' || (r.retry.state === 'planned' && r.status === 'completed'))
+      ? `<button class="ghost small" data-do="keep" type="button" title="${esc(t('dvr.retry.keepTip'))}">${esc(t('dvr.retry.keep'))}</button>` : '') +
+    (r.retry && r.retry.state === 'off'
+      ? `<button class="ghost small" data-do="retryon" type="button" title="${esc(t('dvr.retry.againTip'))}">${esc(t('dvr.retry.again'))}</button>` : '') +
     (showEdit ? `<button class="ghost small" data-do="edit" type="button">${esc(t('meta.edit'))}</button>` : '') +
     `<button class="ghost small" data-do="del" type="button">${esc(cancelable ? t('dvr.cancel') : t('dvr.delete'))}</button>`;
 }
@@ -1361,6 +1365,14 @@ function markerBadgesHtml(r) {
     } else if (r.status === 'completed') {
       items.push(`<span class="mbadge mbadge-ok" title="${esc(tip)}">${esc(t('dvr.int.none'))}</span>`);
     }
+  }
+  const rs = r.retry;
+  if (rs) {
+    const when = rs.start ? fmtDateTime(rs.start) : '';
+    const vars = { when, channel: rs.channel_name || '', n: rs.tries ?? 0, max: rs.max ?? 0 };
+    const key = rs.state === 'planned' && r.status === 'failed' ? 'later' : rs.state;
+    const cls = rs.state === 'planned' || rs.state === 'searching' ? 'mbadge-retry' : 'mbadge-ok';
+    items.push(`<span class="mbadge ${cls}" title="${esc(t('dvr.retry.' + key + 'Tip', vars))}">${esc(t('dvr.retry.' + key, vars))}</span>`);
   }
   if (r.status === 'completed') {
     if (r.preroll && r.preroll.end > r.preroll.start) items.push(`<span class="mbadge mbadge-preroll">${esc(t('dvr.seg.preroll'))}</span>`);
@@ -1568,6 +1580,11 @@ async function handleRecAction(doAct, recId) {
   if (doAct === 'reanalyze') {
     await api(`/api/dvr/recordings/${recId}/detect-ads`, {});
     say(t('dvr.reanalyzeStarted'));
+  } else if (doAct === 'keep') {
+    await api(`/api/dvr/recordings/${recId}/keep`, {});
+    say(t('dvr.retry.kept'));
+  } else if (doAct === 'retryon') {
+    await api(`/api/dvr/recordings/${recId}/retry`, {});
   } else if (doAct === 'del') await api(`/api/dvr/recordings/${recId}`, undefined, 'DELETE');
   await loadRecordings();
 }
@@ -1617,7 +1634,8 @@ $('#dvrViewShows').addEventListener('click', async (e) => {
       await loadRecordings();
     } else if (sdo === 'del' && ruleId) {
       const rule = seriesRules.find((r) => r.id === ruleId);
-      if (!confirm(t('dvr.series.confirmRemove', { title: rule.title }))) return;
+      if (!(await askConfirm({ title: t('dvr.series.remove'), message: t('dvr.series.confirmRemove', { title: rule.title }),
+                               ok: t('dvr.series.remove') }))) return;
       await api(`/api/dvr/series/${ruleId}`, undefined, 'DELETE');
       selectedShowKey = null;
       saveDvrNav();
@@ -1657,7 +1675,8 @@ for (const sel of ['#dvrViewUnclassified', '#dvrViewPlan']) {
         if (sdo === 'pause' && rule) {
           await api(`/api/dvr/series/${ruleId}`, { paused: !rule.paused });
         } else if (sdo === 'del' && rule) {
-          if (!confirm(t('dvr.series.confirmRemove', { title: rule.title }))) return;
+          if (!(await askConfirm({ title: t('dvr.series.remove'), message: t('dvr.series.confirmRemove', { title: rule.title }),
+                                   ok: t('dvr.series.remove') }))) return;
           await api(`/api/dvr/series/${ruleId}`, undefined, 'DELETE');
         }
         await loadRecordings();

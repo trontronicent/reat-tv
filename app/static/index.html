@@ -307,8 +307,8 @@
           <label class="pbspan"><span data-i18n="dvr.settings.dir">Speicherpfad</span> <input id="dvrDir" type="text"></label>
           <label><span data-i18n="dvr.settings.padStart">Standard-Vorlauf (Min.)</span> <input id="dvrSetPadStart" type="number" min="0" step="1"></label>
           <label><span data-i18n="dvr.settings.padEnd">Standard-Nachlauf (Min.)</span> <input id="dvrSetPadEnd" type="number" min="0" step="1"></label>
-          <label><span data-i18n="dvr.settings.retryThreshold">Neu planen ab Unterbrüchen (0 = aus)</span> <input id="dvrRetryThreshold" type="number" min="0" step="1"></label>
-          <label><span data-i18n="dvr.settings.retryMax">Max. automatische Wiederholungen</span> <input id="dvrRetryMax" type="number" min="0" step="1"></label>
+          <label title="Hatte eine Aufnahme mindestens so viele Unterbrüche, wird sie bei der nächsten Wiederholung im Programm automatisch nochmals aufgenommen. Behalten wird die Aufnahme mit weniger Unterbrüchen." data-i18n-attr="title:dvr.settings.retryThresholdTip"><span data-i18n="dvr.settings.retryThreshold">Neu aufnehmen ab so vielen Unterbrüchen (0 = nie)</span> <input id="dvrRetryThreshold" type="number" min="0" step="1"></label>
+          <label title="Danach bleibt die beste bisherige Aufnahme, auch wenn sie Unterbrüche hat." data-i18n-attr="title:dvr.settings.retryMaxTip"><span data-i18n="dvr.settings.retryMax">Höchstens so viele neue Versuche pro Folge</span> <input id="dvrRetryMax" type="number" min="0" step="1"></label>
           <label><span data-i18n="dvr.settings.tmdbKey">TMDB API-Key (optional)</span> <input id="dvrTmdbKey" type="password" autocomplete="off" placeholder="Optional für Filme & deutsche Metadaten" data-i18n-attr="placeholder:dvr.settings.tmdbPh"></label>
           <label><span data-i18n="dvr.settings.thetvdbKey">TheTVDB API-Key (optional)</span> <input id="dvrThetvdbKey" type="password" autocomplete="off" placeholder="Optional für TheTVDB v4" data-i18n-attr="placeholder:dvr.settings.thetvdbPh"></label>
           <label class="chk pbspan"><input id="dvrDetectAds" type="checkbox"> <span data-i18n="dvr.settings.detectAds">Werbung nach Aufnahme erkennen</span></label>
@@ -569,7 +569,7 @@
   </form>
 </dialog>
 
-<footer class="banner">Reat TV · <b>rkayswiss / Reat Kay</b></footer>
+<footer class="banner">made with <span class="heart" aria-label="love" data-i18n-attr="aria-label:banner.love">♥</span> by <b>rkayswiss / Reat Kay</b></footer>
 
 <script src="/static/vendor/hls.min.js"></script>
 <script src="/static/i18n.js?v=20261104a"></script>

@@ -6,7 +6,7 @@ from tests.conftest import ui_text, ui_js
 def test_epg_row_support_is_shipped(env):
     js = ui_js(env)
     assert "/api/epg/now" in js and "loadEpgNow" in js
-    assert "let ROW = 66" in js and "--row" in js
+    assert "let ROW = 64" in js and "--row" in js
 
 
 def test_epg_card_and_settings_are_shipped(env):
@@ -116,7 +116,7 @@ def test_row_layout_name_line_and_programme_line_span_the_full_width(env):
     for rule in (".row .nmrow { grid-column: 3 / -1; grid-row: 1; }", ".row .sub { grid-column: 3; grid-row: 2; }",
                  ".row .acts { grid-column: 4; grid-row: 2;", ".row .epg { grid-column: 3 / -1; grid-row: 3; }"):
         assert rule in css, rule
-    assert "--row: 66px" in css and "height: var(--row)" in css  # app.js liest --row
+    assert "--row: 64px" in css and "height: var(--row)" in css  # app.js liest --row
     js = ui_js(env)
     row = js.split("function rowHtml(c, i) {")[1].split("function renderList")[0]
     assert '<div class="meta">' not in row and row.index('class="nmrow"') < row.index('class="sub"') < row.index('class="acts"')

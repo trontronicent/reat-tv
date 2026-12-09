@@ -411,6 +411,9 @@ class SeriesPlanner:
         for rec_id in redundant_scheduled(cur_rule, recs):
             log.info("series %s: cancelling duplicate scheduled %s", rule["title"], rec_id)
             self.dvr.cancel(rec_id)
+        for rec_id in superseded_failures(recs, now):
+            log.info("series %s: removing failed %s, the episode was recorded since", rule["title"], rec_id)
+            self.dvr.cancel(rec_id)
         for rec_id in keep_last(rule, recs):
             log.info("series %s: deleting %s (keeps the newest %d)", rule["title"], rec_id, rule["keep"])
             self.dvr.cancel(rec_id)
@@ -507,6 +510,55 @@ class SeriesPlanner:
                 if ep.strong({k}):
                     have.setdefault(k, {"label": rec.get("ep_label", ""), "rec": rec["id"], "at": int(self._clock())})
             self.store.update_series(rule["id"], have=have)
+
+
+def superseded_failures(recordings: list[dict], now: int) -> list[str]:
+    """Ids of failed recordings without a file whose episode was recorded completely by another recording since.
+    They only told the planner that their airing was lost; that airing is over, so they are just clutter now."""
+    done = [set(r.get("ep_keys") or []) for r in recordings if recording_counts(r) and r.get("ep_keys")]
+    out = []
+    for r in recordings:
+        if r.get("status") != "failed" or r.get("file_path") or int(r.get("stop_ts") or 0) > now:
+            continue
+        keys = set(r.get("ep_keys") or [])
+        if keys and any(same_episode(keys, d) for d in done):
+            out.append(r["id"])
+    return out
+
+
+def retry_state(rec: dict, recordings: list[dict], threshold: int, max_tries: int) -> dict | None:
+    """What happens next to this recording, for the UI:
+    planned   another airing will be recorded (`start`, `channel_name`); the one with fewer interruptions stays,
+    searching the recording had interruptions and waits for a repeat airing in the guide,
+    exhausted all automatic attempts are used up, this recording stays,
+    off       the user chose to keep it as it is.
+    None when nothing happens (no interruptions, retries turned off, or not finished)."""
+    def pending(match) -> dict | None:
+        r = min((r for r in recordings if r.get("status") in ACTIVE and r["id"] != rec["id"] and match(r)),
+                key=lambda r: r["start"], default=None)
+        return {"state": "planned", "id": r["id"], "start": r["start"],
+                "channel_name": r.get("channel_name") or ""} if r else None
+
+    if rec.get("status") == "failed":       # a series episode that failed: is a later airing scheduled?
+        keys = set(rec.get("ep_keys") or [])
+        if not rec.get("series_id") or not keys:
+            return None
+        return pending(lambda r: r.get("series_id") == rec["series_id"] and same_episode(keys, set(r.get("ep_keys") or [])))
+    if rec.get("status") != "completed" or rec.get("replaces_id"):
+        return None
+    planned = pending(lambda r: r.get("replaces_id") == rec["id"])
+    if planned:
+        return planned
+    tries = int(rec.get("retry_count") or 0)
+    if threshold <= 0 or max_tries <= 0 or recording_interruptions(rec) < threshold:
+        return None
+    if rec.get("series_id") and not recording_counts(rec):
+        return None         # too short to count: the planner records the episode again anyway
+    if rec.get("retry_disabled"):
+        return {"state": "off", "tries": tries, "max": max_tries}
+    if tries >= max_tries:
+        return {"state": "exhausted", "tries": tries, "max": max_tries}
+    return {"state": "searching", "tries": tries, "max": max_tries}
 
 
 def redundant_scheduled(rule: dict, recordings: list[dict]) -> list[str]:

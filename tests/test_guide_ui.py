@@ -599,16 +599,17 @@ def test_creating_and_cancelling_a_recording_via_the_form(live_server, page, env
     if page.locator("#menuBtn").is_visible():
         page.click("#menuBtn")
     page.click("#tabDvr")
+    page.click("button[data-dvrview='plan']")         # the form lives in the "plan" view of the recordings hub
     page.select_option("#dvrChannel", ZDF)
     page.fill("#dvrTitle", "Testaufnahme")
     page.fill("#dvrStart", "2096-01-01T10:00")
     page.fill("#dvrStop", "2096-01-01T11:00")
     page.click("#dvrForm button[type=submit]")
-    row = page.locator(".dvrrow", has_text="Testaufnahme")
+    row = page.locator("#dvrPlanList .dvrrow", has_text="Testaufnahme")     # (the hidden lists hold it too)
     row.wait_for()
 
-    row.locator("[data-do]").click()
-    page.locator(".dvrrow", has_text="Testaufnahme").wait_for(state="detached")
+    row.locator("[data-do=del]").click()
+    page.locator("#dvrPlanList .dvrrow", has_text="Testaufnahme").wait_for(state="detached")
 
 
 def test_dvr_settings_card_loads_and_saves(live_server, page, env):

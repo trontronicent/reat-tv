@@ -147,3 +147,24 @@ def test_next_episode_orders_by_index_not_recording_time(env):
     assert env.client.get(f"/api/dvr/recordings/{e21}/next").json()["next"] is None
     assert env.client.get(f"/api/dvr/recordings/{movie}/next").json()["next"] is None
     assert env.client.get("/api/dvr/recordings/missing/next").status_code == 404
+
+
+def test_keep_stops_automatic_retries_and_cancels_the_planned_one(env):
+    from app.dvr import new_recording
+    old = new_recording(ZDF, "Film", 1_000_000_000, 1_000_003_600, now=1)
+    old.update(status="completed", stalls=0, restarts=2)
+    retry = new_recording(ZDF, "Film", 2_000_000_000, 2_000_003_600, now=1)
+    retry["replaces_id"] = old["id"]
+    env.store.add_recording(old)
+    env.store.add_recording(retry)
+    listed = {x["id"]: x for x in env.client.get("/api/dvr/recordings").json()}
+    assert listed[old["id"]]["retry"]["state"] == "planned"
+    assert listed[retry["id"]]["retry"] is None
+
+    assert env.client.post(f"/api/dvr/recordings/{old['id']}/keep").status_code == 200
+    listed = {x["id"]: x for x in env.client.get("/api/dvr/recordings").json()}
+    assert list(listed) == [old["id"]] and listed[old["id"]]["retry"]["state"] == "off"
+
+    assert env.client.post(f"/api/dvr/recordings/{old['id']}/retry").status_code == 200
+    assert env.client.get("/api/dvr/recordings").json()[0]["retry"]["state"] == "searching"
+    assert env.client.post("/api/dvr/recordings/nope/keep").status_code == 404

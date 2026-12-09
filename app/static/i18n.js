@@ -67,6 +67,16 @@ const SERVER_MSG = [
   [/^Aufnahme nicht gefunden$/, 'srv.dvrNotFound'],
   [/^Kein Favorit$/, 'srv.notFavorite'],
   [/^Sender nicht in der aktuellen Liste$/, 'srv.notInList'],
+  [/^Aufnahme ist noch nicht abgeschlossen$/, 'srv.dvrNotDone'],
+  [/^Aufnahme läuft nicht$/, 'srv.dvrNotRunning'],
+  [/^Bild nicht gefunden$/, 'srv.imgNotFound'],
+  [/^Metadaten-Dienst nicht verfügbar$/, 'srv.noMetadata'],
+  [/^PC-Bildschirm ist nicht freigegeben \(Bildschirm-Helfer läuft nicht\)$/, 'srv.noScreen'],
+  [/^Segment nicht gefunden$/, 'srv.segNotFound'],
+  [/^Serie nicht gefunden$/, 'srv.seriesNotFound'],
+  [/^Titel fehlt$/, 'srv.noTitle'],
+  [/^match: exact oder prefix$/, 'srv.badMatch'],
+  [/^media_type: show, movie oder unclassified$/, 'srv.badMediaType'],
 ];
 
 function detectLang() {

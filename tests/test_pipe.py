@@ -522,6 +522,7 @@ def full_env(tmp_path):
 
 def test_full_mode_sends_every_stream_through_the_pipeline_and_forces_transcode(full_env):
     full_env.sources[ZDF] = {"height": 576, "width": 720, "fps": 25.0, "dar": 16 / 9}
+    full_env.tx.playlist = "#EXTM3U\n" + "".join(f"#EXTINF:2,\nseg{i:05d}.ts\n" for i in range(3))  # the box waits for 3
     assert full_env.client.get(f"/api/playback/{ZDF}").json()["forced"] == "pipeline"
     r = full_env.client.get(f"/stream/{ZDF}.m3u8?t=box")
     assert r.status_code == 200 and f"/tx/{ZDF}-pipe576h264p/" in r.text
