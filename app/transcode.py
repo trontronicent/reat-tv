@@ -57,8 +57,8 @@ def codec_args(encoder: str, family: str = "h264") -> tuple[str, list[str]]:
 
 
 def hls_args(outdir: Path | str, hls_time: int = 2, fmt: str = "mpegts") -> list[str]:
-    """A keyframe every two seconds, HLS with a short list (the upscaling encoder uses this too)."""
-    list_size = "8" if hls_time >= 4 else "12"
+    """A keyframe every two seconds, HLS with a resilient live window (the upscaling encoder uses this too)."""
+    list_size = "10" if hls_time >= 4 else "15"
     base = [
         "-g", "50", "-force_key_frames", f"expr:gte(t,n_forced*{hls_time})", "-flags", "+cgop",
         "-f", "hls", "-hls_time", str(hls_time), "-hls_list_size", list_size,
@@ -101,7 +101,8 @@ def build_cmd(ffmpeg: str, channel: Channel, encoder: str, outdir: Path | str, s
            "-user_agent", channel.user_agent or DEFAULT_UA]
     if channel.referrer:
         cmd += ["-referer", channel.referrer]
-    cmd += ["-i", channel.url]
+    cmd += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
+            "-rw_timeout", "10000000", "-i", channel.url]
     audio = []
     if channel.is_dash:
         # DASH delivers each quality level as its own stream, 0:v:0 would be the smallest: ffmpeg picks the best itself
@@ -160,7 +161,7 @@ def rewrite_tx_playlist(text: str, cid: str) -> str:  # cid = job key
     return "\n".join(out) + "\n"
 
 
-MAX_SEGMENTS = 18
+MAX_SEGMENTS = 36
 
 
 def _read_body(handler: http.server.BaseHTTPRequestHandler) -> bytes:
@@ -294,10 +295,9 @@ class TranscodeManager:
                     del job.segments[victim]
 
     def _delete(self, key: str, gen: int, name: str) -> None:
-        with self._lock:
-            job = self._jobs.get(key)
-            if job and job.gen == gen:
-                job.segments.pop(name, None)
+        # Keep recently rolled-off segments in RAM until FIFO eviction in _put() (MAX_SEGMENTS)
+        # so Wi-Fi clients that fall slightly behind still get 200 OK instead of 404.
+        return
 
     def _is_stale(self, job: _Job, now: float) -> bool:
         """True if an in-memory job has stopped writing segments/playlists (e.g. deadlocked on ENOMEM)."""

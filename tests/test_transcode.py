@@ -208,18 +208,22 @@ def test_in_memory_sink_receives_put_and_evicts_old_segments(tmp_path):
         assert out_url.startswith("http://127.0.0.1:") and out_url.endswith("/index.m3u8")
         base = out_url.rsplit("/", 1)[0]
 
-        for i in range(21):
+        for i in range(40):
             req = urllib.request.Request(f"{base}/seg{i:05d}.ts", data=f"data-{i}".encode(), method="PUT")
             with urllib.request.urlopen(req, timeout=2) as r:
                 assert r.status == 200
-        req = urllib.request.Request(out_url, data=b"#EXTM3U\n#EXTINF:2,\nseg00020.ts\n", method="PUT")
+        # ffmpeg's DELETE for rolled-off segments is ignored so lagging Wi-Fi clients still get 200 OK
+        req_del = urllib.request.Request(f"{base}/seg00039.ts", method="DELETE")
+        with urllib.request.urlopen(req_del, timeout=2) as r:
+            assert r.status == 200
+        req = urllib.request.Request(out_url, data=b"#EXTM3U\n#EXTINF:2,\nseg00039.ts\n", method="PUT")
         with urllib.request.urlopen(req, timeout=2) as r:
             assert r.status == 200
 
-        assert "seg00020.ts" in m.read_playlist(CID)
-        assert m.read_file(CID, "seg00020.ts") == b"data-20"
+        assert "seg00039.ts" in m.read_playlist(CID)
+        assert m.read_file(CID, "seg00039.ts") == b"data-39"
         assert m.read_file(CID, "seg00000.ts") is None  # älteste Segmente aus Ringpuffer verdrängt
-        assert not (tmp_path / CID / "seg00020.ts").exists()
+        assert not (tmp_path / CID / "seg00039.ts").exists()
         assert not (tmp_path / CID / "index.m3u8").exists()
 
         # Stale generation PUT after restart is ignored
@@ -273,19 +277,19 @@ def test_split_job_counts_video_segments_and_serves_the_master(tmp_path):
         put("init_0.mp4", b"i0")
         put("init_1.mp4", b"i1")
         assert m.read_playlist(CID) is None and m.entry_playlist(CID) is None
-        for i in range(25):
+        for i in range(40):
             put(f"seg0_{i:05d}.m4s", b"v")
             put(f"seg1_{i:05d}.m4s", b"a")
-        put("media0.m3u8", b'#EXTM3U\n#EXT-X-MAP:URI="init_0.mp4"\n#EXTINF:2,\nseg0_00024.m4s\n')
-        put("media1.m3u8", b'#EXTM3U\n#EXT-X-MAP:URI="init_1.mp4"\n#EXTINF:2,\nseg1_00024.m4s\n')
-        assert "seg0_00024.m4s" in m.read_playlist(CID)         # progress = the video playlist
+        put("media0.m3u8", b'#EXTM3U\n#EXT-X-MAP:URI="init_0.mp4"\n#EXTINF:2,\nseg0_00039.m4s\n')
+        put("media1.m3u8", b'#EXTM3U\n#EXT-X-MAP:URI="init_1.mp4"\n#EXTINF:2,\nseg1_00039.m4s\n')
+        assert "seg0_00039.m4s" in m.read_playlist(CID)         # progress = the video playlist
         assert m.entry_playlist(CID) is None                     # master not written yet
         put("index.m3u8", b'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO="group_aud"\nmedia0.m3u8\n')
         assert "#EXT-X-STREAM-INF" in m.entry_playlist(CID)
         assert m.read_file(CID, "media1.m3u8").startswith(b"#EXTM3U")
         # both init segments survive the eviction, which keeps twice as many segments (two tracks)
         assert m.read_file(CID, "init_0.mp4") == b"i0" and m.read_file(CID, "init_1.mp4") == b"i1"
-        assert m.read_file(CID, "seg0_00024.m4s") == b"v" and m.read_file(CID, "seg1_00024.m4s") == b"a"
+        assert m.read_file(CID, "seg0_00039.m4s") == b"v" and m.read_file(CID, "seg1_00039.m4s") == b"a"
         assert m.read_file(CID, "seg0_00000.m4s") is None
     finally:
         m.stop_all()

@@ -1,4 +1,5 @@
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -94,10 +95,10 @@ def test_tick_warms_then_starts_then_stops_and_remuxes_on_time(tmp_path):
     _tick(sched)
     rec_after = store.get_recording("r1")
     assert rec_after["status"] == "completed"
-    assert rec_after["file_path"].endswith("r1.mp4")
+    assert Path(rec_after["file_path"]).parent.name == "Other" and rec_after["file_path"].endswith(".mp4")
     assert sched._procs == {}            # process handle cleaned up
     assert sched._popen.calls[0].terminated is True
-    assert sched._run.calls[0][-1].endswith("r1.mp4")
+    assert sched._run.calls[0][-1] == rec_after["file_path"]
 
 
 def test_tick_marks_failed_when_remux_output_too_small(tmp_path):
@@ -255,7 +256,7 @@ def test_recording_stuck_in_remuxing_after_an_app_restart_is_finished(tmp_path):
     store.add_recording(_running("r8", NOW - 600, NOW - 10, status="remuxing"))
     _tick(sched)
     r = store.get_recording("r8")
-    assert r["status"] == "completed" and r["file_path"].endswith("r8.mp4")
+    assert r["status"] == "completed" and Path(r["file_path"]).parent.name == "Other" and r["file_path"].endswith(".mp4")
 
 
 def test_dead_ffmpeg_is_restarted_with_growing_pauses_until_the_end_not_just_five_times(tmp_path):
@@ -353,3 +354,72 @@ def test_cancelling_during_the_remux_leaves_no_recording_behind(tmp_path):
 
     asyncio.run(step())
     assert store.get_recording("gone") is None
+
+
+def test_recording_target_path_and_media_tags_for_shows_movies_and_other(tmp_path):
+    from app.dvr import media_tags, recording_target_path
+
+    show = {"id": "s1", "title": "Stargate", "series_id": "sr1", "series_title": "Stargate",
+            "season": 4, "episode": 19, "sub_title": "Das Licht: Teil 1?", "year": "2001",
+            "channel_name": "TELE 5", "category": "Sci-Fi", "desc": "Info", "start": NOW}
+    p_show = recording_target_path(tmp_path, show)
+    assert p_show == tmp_path / "Shows" / "Stargate" / "Season 04" / "Stargate - S04E19 - Das Licht Teil 1.mp4"
+    stags = media_tags(show)
+    assert "media_type=10" in stags and "show=Stargate" in stags and "season_number=4" in stags and "episode_sort=19" in stags
+
+    movie = {"id": "m1", "title": "Matrix", "media_type": "movie", "year": "1999",
+             "channel_name": "Pro7", "category": "Action", "desc": "Neo", "start": NOW}
+    p_movie = recording_target_path(tmp_path, movie)
+    assert p_movie == tmp_path / "Movies" / "Matrix (1999).mp4"
+    mtags = media_tags(movie)
+    assert "media_type=9" in mtags and "title=Matrix" in mtags and "date=1999" in mtags
+
+    other = {"id": "o1", "title": "Tagesschau", "media_type": "unclassified", "start": NOW}
+    p_other = recording_target_path(tmp_path, other)
+    assert p_other.parent == tmp_path / "Other" and p_other.name.startswith("Tagesschau - ") and p_other.suffix == ".mp4"
+    assert "title=Tagesschau" in media_tags(other)
+
+
+def test_organize_all_moves_mp4_and_signals_and_retags(tmp_path):
+    store, sched = make_scheduler(tmp_path, clock=lambda: NOW)
+    rec_dir = sched.recordings_dir()
+    old_mp4 = rec_dir / "legacy1.mp4"
+    old_sig = rec_dir / "legacy1.signals.json"
+    old_mp4.write_bytes(b"x" * 200_000)
+    old_sig.write_text('{"ok": true}', encoding="utf-8")
+    store.add_recording({
+        "id": "legacy1", "channel_id": "t5", "channel_name": "TELE 5", "title": "Stargate",
+        "series_id": "sr1", "series_title": "Stargate", "season": 5, "episode": 1, "sub_title": "Todfeinde",
+        "source": "series", "start": NOW, "stop": NOW + 3600, "pad_start_min": 0, "pad_end_min": 0,
+        "start_ts": NOW, "stop_ts": NOW + 3600, "status": "completed",
+        "file_path": str(old_mp4), "error": None, "created_at": NOW,
+    })
+
+    summary = sched.organize_all()
+    assert summary == {"total": 1, "moved": 1, "retagged": 1, "errors": 0}
+    new_path = Path(store.get_recording("legacy1")["file_path"])
+    assert new_path == rec_dir / "Shows" / "Stargate" / "Season 05" / "Stargate - S05E01 - Todfeinde.mp4"
+    assert new_path.is_file() and not old_mp4.exists()
+    assert new_path.with_suffix(".signals.json").is_file() and not old_sig.exists()
+
+
+def test_compress_recording_replaces_when_smaller_and_skips_when_already_hevc(tmp_path):
+    store, sched = make_scheduler(tmp_path, run=FakeRun(out_size=120_000), clock=lambda: NOW)
+    rec_dir = sched.recordings_dir()
+    mp4 = rec_dir / "Other" / "Test - 2026-12-14.mp4"
+    mp4.parent.mkdir(parents=True, exist_ok=True)
+    mp4.write_bytes(b"x" * 300_000)
+    rec = {
+        "id": "c1", "channel_id": "zdf", "title": "Test", "source": "manual",
+        "start": NOW, "stop": NOW + 100, "pad_start_min": 0, "pad_end_min": 0,
+        "start_ts": NOW, "stop_ts": NOW + 100, "status": "completed",
+        "file_path": str(mp4), "error": None, "created_at": NOW,
+    }
+    store.add_recording(rec)
+
+    res = sched.compress_recording(rec)
+    assert res["compressed"] is True and res["saved_bytes"] == 180_000
+    assert store.get_recording("c1")["video_codec"] == "hevc"
+
+    res2 = sched.compress_recording(store.get_recording("c1"))
+    assert res2["compressed"] is False and res2["skipped"] is True

@@ -295,3 +295,16 @@ def test_api_test_extended_endpoint(env):
     assert r.status_code == 200
     assert r.json()["stability"] == "offline"
     assert r.json()["ok"] is False
+
+
+def test_http_error_captures_diagnostic_headers():
+    def handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(441, headers={"server": "Parking/1.0", "location": "https://x.test/a?token=secret"})
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            return await check_stream(c, CH)
+
+    res = asyncio.run(go())
+    assert res["ok"] is False
+    assert res["error"] == "Quelle antwortet mit Status 441 [server: Parking/1.0, location: https://x.test/a?...]"

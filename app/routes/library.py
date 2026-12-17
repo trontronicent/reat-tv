@@ -13,7 +13,7 @@ from fastapi import APIRouter, HTTPException, Request
 from app import logsetup
 from app.core import Core
 from app.playlist import Channel, is_web
-from app.schemas import FavBody, FilterBody, IdsBody, RenameBody, ReplaceBody, UrlBody
+from app.schemas import FallbacksBody, FavBody, FilterBody, IdsBody, RenameBody, ReplaceBody, UrlBody, UrlsBody
 
 log = logging.getLogger("reat-tv")
 MAX_LISTS = 50                    # this many saved channel lists
@@ -50,7 +50,8 @@ def build(c: Core) -> APIRouter:
                 "encoders": c.planner.encoders(),
                 "ffmpeg_ok": shutil.which(settings.ffmpeg) is not None,
                 "defaults": c.planner.effective(""),
-                "default_playlist_url": settings.playlist_url}
+                "default_playlist_url": settings.playlist_url,
+                "dvr_storage": c.dvr.storage_status()}
 
     @router.post("/api/favorite")
     def favorite(body: FavBody):
@@ -88,6 +89,47 @@ def build(c: Core) -> APIRouter:
         c.channel_or_404(body.id)
         store.rename(body.id, body.name)
         return {"ok": True}
+
+    def _fallback_view(cid: str) -> dict:
+        ch = book.primary(cid)
+        if ch is None:
+            raise HTTPException(404, "Sender nicht gefunden")
+        cfg = store.fallbacks_for(cid)
+        cands = []
+        if c.fallbacks is not None:
+            cands = [{k: v for k, v in row.items() if k != "channel"}
+                     for row in c.fallbacks.candidates(ch, include_blocked=True)]
+        pref = ch.preferred()
+        return {
+            "channel_id": cid,
+            "name": store.display_name(cid, ch.name),
+            "primary": {"url": pref.url, "host": urlsplit(pref.url).hostname or ""},
+            "active": c.fallbacks.active_info(cid) if c.fallbacks is not None else None,
+            "order": cfg["order"],
+            "blocked": cfg["blocked"],
+            "candidates": cands,
+        }
+
+    @router.get("/api/channels/{cid}/fallbacks")
+    def get_fallbacks(cid: str):
+        return _fallback_view(cid)
+
+    @router.post("/api/channels/{cid}/fallbacks")
+    def set_fallbacks(cid: str, body: FallbacksBody):
+        if book.primary(cid) is None:
+            raise HTTPException(404, "Sender nicht gefunden")
+        store.set_fallbacks(cid, body.order, body.blocked)
+        if c.fallbacks is not None:
+            c.fallbacks.reset(cid)
+        return _fallback_view(cid)
+
+    @router.post("/api/channels/{cid}/fallbacks/reset")
+    def reset_fallbacks(cid: str):
+        if book.primary(cid) is None:
+            raise HTTPException(404, "Sender nicht gefunden")
+        if c.fallbacks is not None:
+            c.fallbacks.reset(cid)
+        return _fallback_view(cid)
 
     # ---- Load playlist
     def saved_lists() -> list[dict]:
@@ -152,6 +194,20 @@ def build(c: Core) -> APIRouter:
         store.set_setting("saved_lists", [r for r in saved_lists() if r["url"] != body.url])
         return get_lists()
 
+    @router.post("/api/lists/order")
+    def order_lists(body: UrlsBody):
+        rows = saved_lists()
+        by_url = {r["url"]: r for r in rows}
+        ordered = []
+        seen = set()
+        for u in body.urls:
+            if u in by_url and u not in seen:
+                ordered.append(by_url[u])
+                seen.add(u)
+        ordered += [r for r in rows if r["url"] not in seen]
+        store.set_setting("saved_lists", ordered)
+        return get_lists()
+
     @router.post("/api/lists/refresh")
     async def refresh_list(body: UrlBody, request: Request):
         """Refetch a list. The active one gets replaced; for the others we only remember the count."""
@@ -164,6 +220,8 @@ def build(c: Core) -> APIRouter:
             guide_follows(before)
             count = len(playlist.channels)
         else:
+            if c.fallbacks is not None:
+                await asyncio.to_thread(c.fallbacks.refresh_list, url, True)
             count = len(await channels_of(url))
         remember_list(url, count=count, updated=int(time.time()))
         return get_lists()

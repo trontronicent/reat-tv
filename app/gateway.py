@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import socket
 import sys
 from pathlib import Path
 
@@ -70,6 +71,27 @@ def close(writer) -> None:
         pass
 
 
+def tune_socket(writer, keepalive: bool = True) -> None:
+    """Disable Nagle and enable TCP keepalive so dead Wi-Fi sockets are detected quickly."""
+    sock = writer.get_extra_info("socket")
+    if sock is None:
+        return
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except OSError:
+        pass
+    if not keepalive:
+        return
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        raw = getattr(sock, "_sock", sock)
+        if hasattr(socket, "SIO_KEEPALIVE_VALS") and hasattr(raw, "ioctl"):
+            # Windows: (on/off, idle_ms=15s, interval_ms=5s)
+            raw.ioctl(socket.SIO_KEEPALIVE_VALS, (1, 15000, 5000))
+    except OSError:
+        pass
+
+
 class Gateway:
     def __init__(self, app_port: int, slate_file=None, hold=HOLD_SECONDS, slate_seconds=SLATE_SECONDS, give_up=GIVE_UP_SECONDS,
                  sleep=asyncio.sleep):
@@ -87,9 +109,12 @@ class Gateway:
         return self._slate or b""
 
     async def connect(self):
-        return await asyncio.wait_for(asyncio.open_connection("127.0.0.1", self.app_port), 3)
+        r, w = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", self.app_port), 3)
+        tune_socket(w, keepalive=False)
+        return r, w
 
     async def handle(self, reader, writer) -> None:
+        tune_socket(writer, keepalive=True)
         try:
             head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 30)
         except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
@@ -128,6 +153,7 @@ class Gateway:
             await self.copy(app_r, writer)
         finally:
             upload.cancel()
+            await asyncio.gather(upload, return_exceptions=True)
             close(app_w)
 
     @staticmethod

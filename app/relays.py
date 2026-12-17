@@ -17,12 +17,13 @@ log = logging.getLogger("reat-tv")
 
 
 class RelayHub:
-    def __init__(self, planner: Planner, transcoder, client, background: Background, slate_bytes: bytes | None = None, on_stall=None):
+    def __init__(self, planner: Planner, transcoder, client, background: Background, slate_bytes: bytes | None = None, on_stall=None, on_404=None):
         self.planner, self.transcoder, self.client, self.background = planner, transcoder, client, background
         self.relays: dict[str, relay.Relay] = {}
         self.bad: dict[str, float] = {}                      # channels that can't be relayed: pass through for a while
         self._slate = slate_bytes
         self.on_stall = on_stall
+        self.on_404 = on_404
 
     async def _slate_data(self) -> bytes | None:
         if self._slate is None:
@@ -55,7 +56,8 @@ class RelayHub:
             await asyncio.to_thread(self.transcoder.ensure, ch, pb["encoder"], spec, profile)
             src = self._local_source(key)
         else:
-            src = relay.HttpSource(self.client, ch.url, upstream_headers(ch), pick_variant)
+            src = relay.HttpSource(self.client, ch.url, upstream_headers(ch), pick_variant,
+                                   on_404=(lambda cid=ch.id: self.on_404(cid)) if self.on_404 else None)
         rel = relay.Relay(src, data, on_stall=(lambda cid=ch.id: self.on_stall(cid)) if self.on_stall else None)
         if not p.encodes and not await rel.step():
             self.bad[ch.id] = time.monotonic()                  # encrypted, fMP4, or not live: pass through as before

@@ -9,14 +9,23 @@ import android.view.WindowManager;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.datasource.HttpDataSource;
+import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.source.LoadEventInfo;
+import androidx.media3.exoplayer.source.MediaLoadData;
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
 import androidx.media3.ui.PlayerView;
 
+import java.io.IOException;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -41,20 +50,29 @@ public class VodActivity extends Activity {
     private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Reconnect reconnect = new Reconnect();
+    private NetGuard netGuard;
     private boolean gaveUp;
+    private boolean reconnecting;
+    private long lastGoodPosMs;
+    private long lastSaveWallMs;
     private List<Api.AdBreak> ads = Collections.emptyList();
     private Api.AdBreak activeAd;
     private final Runnable adTicker = new Runnable() {
         @Override
         public void run() {
             updateSkipAd();
+            trackProgress();
             main.postDelayed(this, 500);
         }
     };
     private final Runnable retry = () -> {
         if (player != null) {
-            Log.i(TAG, "VOD reconnect attempt=" + reconnect.attempt());
+            Log.i(TAG, "VOD reconnect attempt=" + reconnect.attempt() + " pos=" + lastGoodPosMs);
+            if (!live && lastGoodPosMs > 0 && player.getCurrentPosition() <= 0) {
+                player.seekTo(lastGoodPosMs);
+            }
             player.prepare();
+            player.setPlayWhenReady(true);
         }
     };
 
@@ -89,29 +107,75 @@ public class VodActivity extends Activity {
     protected void onStart() {
         super.onStart();
         if (Repo.base == null || id == null) return;
+        if (netGuard == null) {
+            netGuard = new NetGuard(this, true, () -> {
+                if (player != null && (reconnecting || gaveUp)) {
+                    Log.i(TAG, "VOD network recovered, retrying immediately");
+                    gaveUp = false;
+                    reconnect.reset();
+                    main.removeCallbacks(retry);
+                    retry.run();
+                }
+            });
+        }
+        netGuard.start();
         DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
                 .setUserAgent(Api.USER_AGENT)
-                .setConnectTimeoutMs(15_000)
-                .setReadTimeoutMs(30_000);
+                .setConnectTimeoutMs(5_000)
+                .setReadTimeoutMs(8_000)
+                .setAllowCrossProtocolRedirects(true);
+        // Large ahead buffer (up to 3 min) + 30 s back buffer: absorbs short Wi-Fi drops and server restarts
+        // silently without interrupting playback.
+        DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                        live ? 15_000 : 60_000,
+                        live ? 60_000 : 180_000,
+                        2_000,
+                        4_000)
+                .setBackBuffer(30_000, true)
+                .build();
+        LoadErrorHandlingPolicy errorPolicy = new DefaultLoadErrorHandlingPolicy(12) {
+            @Override
+            public long getRetryDelayMsFor(@NonNull LoadErrorInfo info) {
+                if (info.exception instanceof HttpDataSource.InvalidResponseCodeException) {
+                    int code = ((HttpDataSource.InvalidResponseCodeException) info.exception).responseCode;
+                    if (code == 404 || code == 410 || code == 403) return C.TIME_UNSET;
+                }
+                return Math.min((long) info.errorCount * 1000L, 5000L);
+            }
+        };
         player = new ExoPlayer.Builder(this)
-                .setMediaSourceFactory(new DefaultMediaSourceFactory(http))
+                .setMediaSourceFactory(new DefaultMediaSourceFactory(http).setLoadErrorHandlingPolicy(errorPolicy))
+                .setLoadControl(loadControl)
                 .setSeekBackIncrementMs(STEP_MS)
                 .setSeekForwardIncrementMs(STEP_MS)
                 .build();
+        player.addAnalyticsListener(new AnalyticsListener() {
+            @Override
+            public void onLoadError(@NonNull EventTime eventTime, @NonNull LoadEventInfo loadEventInfo,
+                                    @NonNull MediaLoadData mediaLoadData, @NonNull IOException error, boolean wasCanceled) {
+                if (!wasCanceled) {
+                    Log.w(TAG, "VOD loadError uri=" + loadEventInfo.uri + " err=" + error);
+                }
+            }
+        });
         player.addListener(new Player.Listener() {
             @Override
             public void onPlayerError(@NonNull PlaybackException error) {
-                Log.w(TAG, "VOD error " + error.getErrorCodeName() + ": " + error.getMessage());
+                Log.w(TAG, "VOD error " + error.getErrorCodeName() + ": " + error.getMessage()
+                        + (error.getCause() != null ? " cause=" + error.getCause() : ""));
+                persistResumeNow();
+                reconnecting = true;
                 // server restart or Wi-Fi drop: prepare() again keeps the position, so it continues where it broke
                 long delay = reconnect.next();
                 main.removeCallbacks(retry);
                 if (delay >= 0) {
-                    message.setText(getString(R.string.reconnecting, error.getErrorCodeName(), reconnect.attempt(),
+                    message.setText(getString(R.string.reconnecting, PlaybackErrors.describe(VodActivity.this, error), reconnect.attempt(),
                             delay / 1000, reconnect.secondsLeft() / 60 + 1));
                     main.postDelayed(retry, delay);
                 } else {
                     gaveUp = true;
-                    message.setText(getString(R.string.play_error, error.getErrorCodeName()) + "\n"
+                    message.setText(getString(R.string.play_error, PlaybackErrors.describe(VodActivity.this, error)) + "\n"
                             + getString(R.string.press_ok_retry));
                 }
                 message.setVisibility(View.VISIBLE);
@@ -122,10 +186,12 @@ public class VodActivity extends Activity {
                 if (state == Player.STATE_READY) {
                     message.setVisibility(View.GONE);
                     reconnect.reset();
+                    reconnecting = false;
                     gaveUp = false;
                     if (adOverlay != null) adOverlay.setAds(ads, player.getDuration());
                 }
                 if (state == Player.STATE_ENDED) {
+                    lastGoodPosMs = 0;
                     Repo.saveResume(VodActivity.this, id, 0);
                     playNextEpisode();
                 }
@@ -134,31 +200,55 @@ public class VodActivity extends Activity {
         view.setPlayer(player);
         // still recording: its HLS event playlist, from the start (0) and seekable up to now; done: the MP4
         loadingNext = false;
+        lastGoodPosMs = live ? 0 : Repo.resume(this, id);
+        lastSaveWallMs = 0;
         String url = live ? Api.recordingLiveUrl(Repo.base, id) : Api.recordingUrl(Repo.base, id);
-        Log.i(TAG, "VOD " + url);
-        player.setMediaItem(MediaItem.fromUri(url), live ? 0 : Repo.resume(this, id));
+        Log.i(TAG, "VOD " + url + " resume=" + lastGoodPosMs);
+        player.setMediaItem(MediaItem.fromUri(url), lastGoodPosMs);
         player.prepare();
         player.setPlayWhenReady(true);
         if (!live) {
             loadAds();
-            main.post(adTicker);
         }
+        main.post(adTicker);
     }
 
     @Override
     protected void onStop() {
         super.onStop();
+        if (netGuard != null) netGuard.stop();
         main.removeCallbacks(adTicker);
         main.removeCallbacks(retry);
         reconnect.reset();
+        reconnecting = false;
         gaveUp = false;
         if (player != null) {
-            long pos = player.getCurrentPosition(), dur = player.getDuration();
-            boolean nearEnd = dur > 0 && dur - pos < 60_000;
-            Repo.saveResume(this, id, nearEnd ? 0 : pos);
+            persistResumeNow();
             player.release();
             player = null;
         }
+    }
+
+    private void trackProgress() {
+        if (player == null || live) return;
+        long pos = player.getCurrentPosition();
+        if (pos > 0 && player.getPlaybackState() == Player.STATE_READY) {
+            lastGoodPosMs = pos;
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (now - lastSaveWallMs >= 10_000) {
+                lastSaveWallMs = now;
+                persistResumeNow();
+            }
+        }
+    }
+
+    private void persistResumeNow() {
+        if (live || id == null) return;
+        long pos = player != null && player.getCurrentPosition() > 0 ? player.getCurrentPosition() : lastGoodPosMs;
+        long dur = player != null ? player.getDuration() : 0;
+        if (pos <= 0) return;
+        boolean nearEnd = dur > 0 && dur - pos < 60_000;
+        Repo.saveResume(this, id, nearEnd ? 0 : pos);
     }
 
     @Override
@@ -305,18 +395,21 @@ public class VodActivity extends Activity {
         skipAd.setVisibility(View.GONE);
         if (adOverlay != null) adOverlay.setAds(ads, 0);
         reconnect.reset();
+        reconnecting = false;
         gaveUp = false;
+        lastGoodPosMs = live ? 0 : Repo.resume(this, id);
+        lastSaveWallMs = 0;
         message.setVisibility(View.GONE);
         String url = live ? Api.recordingLiveUrl(Repo.base, id) : Api.recordingUrl(Repo.base, id);
         Log.i(TAG, "VOD next " + url);
-        player.setMediaItem(MediaItem.fromUri(url), live ? 0 : Repo.resume(this, id));
+        player.setMediaItem(MediaItem.fromUri(url), lastGoodPosMs);
         player.prepare();
         player.setPlayWhenReady(true);
         view.showController();
         main.removeCallbacks(adTicker);
         if (!live) {
             loadAds();
-            main.post(adTicker);
         }
+        main.post(adTicker);
     }
 }

@@ -5,7 +5,7 @@ import pytest
 
 from app import epgplugins
 from app.epgplugins import Plugin
-from app.links import EVERY, MARGIN, RETRY, Links, write_link
+from app.links import EVERY, MARGIN, MAX_404_RETRIES, RETRY, RETRY_404, Links, write_link
 from app.playlist import Channel, Playlist, channel_id, parse_m3u
 
 LIST = ('#EXTM3U\r\n#EXTINF:-1 tvg-id="A.de" rktv-plugin="mein" rktv-origin=" https://quelle.example/a" group-title="X",Eins\r\n'
@@ -207,3 +207,59 @@ def test_a_favorite_follows_its_channel_to_the_new_id(env):
     rows = env.client.get("/api/channels").json()
     assert len(rows) == 1 and rows[0]["id"] != old and rows[0]["favorite"] and rows[0]["name"] == "Meiner"
     assert env.client.get("/lineup.json").json()[0]["GuideNumber"] == number
+
+
+def test_404_retries_up_to_three_times_with_one_minute_interval(world):
+    world.answer = ("https://cdn.example/alt.m3u8", 10_000)
+    world.links.tick(set())
+    assert len(world.calls) == 1
+
+    world.links.report_404(world.ch.id)
+    world.links.tick(set())
+    assert len(world.calls) == 2
+
+    world.t[0] += RETRY_404 - 1
+    world.links.tick(set())
+    assert len(world.calls) == 2
+
+    world.t[0] += 1
+    world.links.tick(set())
+    assert len(world.calls) == 3
+
+    world.t[0] += RETRY_404
+    world.links.tick(set())
+    assert len(world.calls) == 4
+
+    world.t[0] += RETRY_404
+    world.links.tick(set())
+    assert len(world.calls) == 4
+
+    world.links.report_404(world.ch.id)
+    world.links.tick(set())
+    assert len(world.calls) == 4
+
+
+def test_404_retry_stops_when_new_link_arrives_and_restarts_active_stream(world):
+    world.answer = ("https://cdn.example/alt.m3u8", None)
+    world.links.tick(set())
+
+    world.links.report_404(world.ch.id)
+    world.answer = ("https://cdn.example/neu.m3u8", None)
+    world.links.tick({world.ch.id})
+    assert world.ch.url == "https://cdn.example/neu.m3u8"
+    assert world.events == [(world.ch.id, True)]
+
+    world.t[0] += RETRY_404
+    world.links.tick({world.ch.id})
+    assert len(world.calls) == 2
+
+    world.links.report_404(world.ch.id)
+    world.links.tick(set())
+    assert len(world.calls) == 3
+
+
+def test_404_ignored_for_channel_without_plugin(world):
+    other = world.pl.channels[1]
+    world.links.report_404(other.id)
+    assert MAX_404_RETRIES == 3 and RETRY_404 == 60
+    assert world.links._retry_404_left == {}

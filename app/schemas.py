@@ -36,6 +36,15 @@ class UrlBody(BaseModel):
     url: str
 
 
+class UrlsBody(BaseModel):
+    urls: list[str]
+
+
+class FallbacksBody(BaseModel):
+    order: list[str] = []
+    blocked: list[str] = []
+
+
 class FilterBody(BaseModel):
     name: str
     q: str = ""
@@ -142,6 +151,7 @@ class DvrSettingsBody(BaseModel):
     thetvdb_api_key: str | None = None
     retry_threshold: int | None = None
     retry_max: int | None = None
+    compress_hevc: bool | None = None
 
 
 class RecordingMetaPatchBody(BaseModel):

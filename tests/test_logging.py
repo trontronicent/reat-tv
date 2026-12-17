@@ -173,3 +173,34 @@ def test_plugin_entries_show_only_the_bracketed_name(tmp_path):
         assert line.endswith("INFO    [reattv-adult] hallo") and "plugin" not in line
     finally:
         logsetup.shutdown()
+
+
+def test_tail_filtered_reads_across_rotated_files(tmp_path):
+    (tmp_path / "reat-tv.log.1").write_text("2026 INFO [alpha] old\n2026 DEBUG http: noise\n", "utf-8")
+    (tmp_path / "reat-tv.log").write_text("2026 DEBUG http: a\n2026 INFO [alpha] new\n2026 DEBUG http: b\n", "utf-8")
+    assert ls.tail_filtered(tmp_path / "reat-tv.log", ("[alpha]",), 5) == "2026 INFO [alpha] old\n2026 INFO [alpha] new"
+    assert ls.tail_filtered(tmp_path / "reat-tv.log", ("[alpha]",), 1) == "2026 INFO [alpha] new"
+
+
+def test_api_lists_installed_plugins_and_filters_tail(env, logs):
+    pdir = env.settings.data_dir / "plugins"
+    env.epg.plugin_dir = pdir
+    pdir.mkdir(parents=True, exist_ok=True)
+    (pdir / "my-plug.py").write_text('NAME = "My Plug"\ndef fetch(ctx):\n    return []\n', "utf-8")
+    (pdir / "other.json").write_text('{"name": "Other", "url": "https://example.com/x.xml"}', "utf-8")
+
+    r = env.client.get("/api/logging").json()
+    assert r["plugins"] == [
+        {"id": "my-plug", "name": "My Plug", "kind": "python"},
+        {"id": "other", "name": "Other", "kind": "json"},
+    ]
+
+    ls.configure(logs, cfg("debug"))
+    logging.getLogger("plugin").info("[my-plug] fetched 3")
+    logging.getLogger("reat-tv").info("Link plugin my-plug failed for X: RuntimeError")
+    for i in range(10):
+        logging.getLogger("http").debug("GET /api/poll %s", i)
+    flush()
+
+    text = env.client.get("/api/logging/tail", params={"file": "app", "lines": 5, "plugin": "my-plug"}).json()["text"]
+    assert "[my-plug] fetched 3" in text and "Link plugin my-plug failed" in text and "GET /api/poll" not in text

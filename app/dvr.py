@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import re
 import shutil
 import subprocess
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -29,10 +32,37 @@ DEFAULT_PAD_MIN = 5          # default pre/post padding (minutes) for scheduled 
 DEFAULT_RETRY_THRESHOLD = 1  # minimum stream interruptions before auto-replanning (0 = disabled)
 DEFAULT_RETRY_MAX = 3        # max automatic retry attempts per episode / movie (0 = disabled)
 REMUX_TIMEOUT = 120
+COMPRESS_TIMEOUT = 1800
 RESTART_PAUSES = (10, 20, 40, 60)   # seconds before the next ffmpeg restart while the source keeps failing (then 60 s)
 RAN_FINE_S = 120             # a part that ran this long was fine: the next failure starts the pauses from the beginning
 LIVE_SEGMENT_S = 4           # HLS segment length of the "watch while recording" copy
 LIVE_KEEP_S = 2 * 3600       # the live copy stays this long after the recording ended (someone may still watch it)
+DISK_WARN_BYTES = 20 * 1024**3   # warn when free space on a DVR drive drops below 20 GiB
+DISK_CRIT_BYTES = 5 * 1024**3    # critical warning below 5 GiB
+
+
+def _existing_ancestor(path: Path) -> Path | None:
+    """Walk up from `path` until an existing directory or mount point is found."""
+    cur = Path(os.path.abspath(path))
+    while True:
+        if cur.exists():
+            return cur
+        parent = cur.parent
+        if parent == cur:
+            return None
+        cur = parent
+
+
+def _drive_label(path: Path) -> str:
+    """Human-readable drive or mount label for `path` (e.g. 'J:' on Windows, '/' on POSIX)."""
+    anchor = path.anchor
+    if not anchor:
+        return str(path)
+    if len(anchor) == 3 and anchor[1:] == ":\\":
+        return anchor[:2]
+    if anchor.startswith("\\\\"):
+        return anchor.rstrip("\\")
+    return anchor
 
 
 def new_recording(channel_id: str, title: str, start: int, stop: int, *, channel_name: str = "", source: str = "manual",
@@ -65,15 +95,128 @@ def recording_interruptions(rec: dict) -> int:
     return int(rec.get("stalls") or 0) + int(rec.get("restarts") or 0)
 
 
+BAD_PATH_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
+WIN_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+KIND_FOLDERS = {"show": "Shows", "movie": "Movies", "unclassified": "Other"}
+
+
+def _safe_name(text: str | None, fallback: str = "Recording") -> str:
+    """Windows-safe path segment: strips forbidden characters, collapses whitespace, avoids reserved names."""
+    s = " ".join(BAD_PATH_RE.sub(" ", str(text or "")).split()).strip(" .")
+    if not s or s.upper() in WIN_RESERVED:
+        return fallback
+    return s[:120].rstrip(" .") or fallback
+
+
+def _rec_date(rec: dict) -> str:
+    ts = rec.get("start") or rec.get("created_at")
+    if not ts:
+        return ""
+    try:
+        return datetime.fromtimestamp(int(ts)).strftime("%Y-%m-%d")
+    except (OSError, ValueError, TypeError):
+        return ""
+
+
+def _unique_mp4(target: Path, current: Path | None = None) -> Path:
+    """Return `target` if unused (or already `current`), otherwise append ' (2)', ' (3)', ..."""
+    if current is not None:
+        try:
+            if current.resolve() == target.resolve():
+                return target
+        except OSError:
+            pass
+    if not target.exists():
+        return target
+    stem, parent = target.stem, target.parent
+    for n in range(2, 1000):
+        cand = parent / f"{stem} ({n}).mp4"
+        if current is not None:
+            try:
+                if current.resolve() == cand.resolve():
+                    return cand
+            except OSError:
+                pass
+        if not cand.exists():
+            return cand
+    return parent / f"{stem} ({uuid.uuid4().hex[:6]}).mp4"
+
+
+def recording_target_path(base_dir: Path, rec: dict, current: Path | None = None) -> Path:
+    """Plex/Kodi-style folder and filename for a recording under `base_dir` (Shows / Movies / Other)."""
+    kind = recording_kind(rec)
+    folder = KIND_FOLDERS.get(kind, "Other")
+    date_str = _rec_date(rec)
+
+    if kind == "show":
+        show = _safe_name(rec.get("series_title") or rec.get("title"), "Show")
+        season, episode = rec.get("season"), rec.get("episode")
+        ep_code = ""
+        if season is not None and episode is not None:
+            ep_code = f"S{int(season):02d}E{int(episode):02d}"
+        elif rec.get("ep_label"):
+            ep_code = _safe_name(rec.get("ep_label"), "")
+        sub = _safe_name(rec.get("sub_title"), "") if rec.get("sub_title") else ""
+        subdir = base_dir / folder / show / f"Season {int(season):02d}" if season is not None else base_dir / folder / show
+        parts = [show, ep_code or date_str, sub]
+        stem = _safe_name(" - ".join(p for p in parts if p), show)
+        return _unique_mp4(subdir / f"{stem}.mp4", current)
+
+    if kind == "movie":
+        title = _safe_name(rec.get("title"), "Movie")
+        year = str(rec.get("year") or "").strip()[:4]
+        stem = f"{title} ({year})" if year.isdigit() else title
+        return _unique_mp4(base_dir / folder / f"{stem}.mp4", current)
+
+    title = _safe_name(rec.get("title"), "Recording")
+    stem = f"{title} - {date_str}" if date_str else title
+    return _unique_mp4(base_dir / folder / f"{stem}.mp4", current)
+
+
+def _prune_empty_dirs(start: Path, stop_at: Path) -> None:
+    """Remove empty parent directories below `stop_at` (never removes `stop_at` itself)."""
+    try:
+        root = stop_at.resolve()
+        cur = start.resolve()
+    except OSError:
+        return
+    while cur != root and root in cur.parents:
+        try:
+            cur.rmdir()
+        except OSError:
+            break
+        cur = cur.parent
+
+
 def media_tags(rec: dict) -> list[str]:
-    """MP4 tags (iTunes style, read by Plex, Kodi, VLC) for a series episode: show, season, episode, episode title."""
-    if not rec.get("series_id"):
-        return []
-    tags = {"show": rec.get("series_title") or rec.get("title"), "network": rec.get("channel_name"),
-            "title": rec.get("sub_title") or rec.get("ep_label") or rec.get("title"),
-            "season_number": rec.get("season"), "episode_sort": rec.get("episode"),
-            "episode_id": rec.get("ep_label"), "description": (rec.get("desc") or "")[:1000],
-            "genre": rec.get("category"), "date": rec.get("year")}
+    """MP4 tags (iTunes style, read by Plex, Kodi, VLC) for shows, movies, and other recordings."""
+    kind = recording_kind(rec)
+    date_val = str(rec.get("year") or "").strip()[:4] or _rec_date(rec)
+    tags: dict[str, object] = {
+        "network": rec.get("channel_name"),
+        "description": (rec.get("desc") or "")[:1000],
+        "synopsis": (rec.get("desc") or "")[:1000],
+        "genre": rec.get("category"),
+        "date": date_val,
+    }
+    if kind == "show":
+        season, episode = rec.get("season"), rec.get("episode")
+        ep_id = rec.get("ep_label") or (f"S{int(season):02d}E{int(episode):02d}" if season is not None and episode is not None else "")
+        tags.update({
+            "media_type": 10,   # iTunes stik = TV Show
+            "show": rec.get("series_title") or rec.get("title"),
+            "title": rec.get("sub_title") or ep_id or rec.get("title"),
+            "season_number": season,
+            "episode_sort": episode,
+            "episode_id": ep_id,
+        })
+    elif kind == "movie":
+        tags.update({
+            "media_type": 9,    # iTunes stik = Movie
+            "title": rec.get("title"),
+        })
+    else:
+        tags["title"] = rec.get("title")
     out = []
     for k, v in tags.items():
         if v not in (None, ""):
@@ -110,6 +253,9 @@ class DvrScheduler:
         self._ad_lock = asyncio.Lock()
         self._ad_tasks: set[asyncio.Task] = set()
         self._finish_tasks: set[asyncio.Task] = set()   # remuxes running in the background (see _start_finish)
+        self._compress_task: asyncio.Task | None = None
+        self.compress_state: dict = {"running": False, "total": 0, "done": 0, "compressed": 0,
+                                      "skipped": 0, "errors": 0, "saved_bytes": 0}
 
     def _stream_url(self, channel_id: str) -> str:
         return f"http://127.0.0.1:{self.settings.app_port}/stream/{channel_id}.m3u8"
@@ -210,7 +356,8 @@ class DvrScheduler:
         the remux worked, so a failed one can still be rescued by hand."""
         # no part on disk: still let ffmpeg try the plain .ts, it reports the real error
         parts = self._part_paths(rec["id"]) or [self.recordings_dir() / f"{rec['id']}.ts"]
-        mp4_path = self.recordings_dir() / f"{rec['id']}.mp4"
+        mp4_path = recording_target_path(self.recordings_dir(), rec)
+        mp4_path.parent.mkdir(parents=True, exist_ok=True)
         source = str(parts[0]) if len(parts) == 1 else "concat:" + "|".join(str(p) for p in parts)
         comment = f"{rec.get('channel_name') or rec['channel_id']} \u2013 {rec['title']}"
         cmd = [self.settings.ffmpeg, "-hide_banner", "-loglevel", "warning", "-y",
@@ -357,6 +504,9 @@ class DvrScheduler:
             self._remuxing.discard(rec_id)
         if self.store.get_recording(rec_id) is None:
             return                  # cancelled while the remux ran
+        if status == "completed" and path and self.store.get_setting("dvr_compress_hevc", False):
+            cur = self.store.get_recording(rec_id) or {**rec, "status": status, "file_path": path}
+            await asyncio.to_thread(self.compress_recording, {**cur, "status": status, "file_path": path})
         if status == "completed" and path and self.store.get_setting("dvr_detect_ads", True):
             self.store.update_recording(rec_id, status=status, file_path=path, error=error, ads_status="pending")
             self.schedule_ad_detection(rec_id)
@@ -606,11 +756,215 @@ class DvrScheduler:
         self._forget(rec_id)
         path = rec.get("file_path")
         if path:
-            Path(path).unlink(missing_ok=True)
-            comskip.signals_cache_path(path).unlink(missing_ok=True)
+            p = Path(path)
+            p.unlink(missing_ok=True)
+            comskip.signals_cache_path(p).unlink(missing_ok=True)
+            _prune_empty_dirs(p.parent, self.recordings_dir())
         shutil.rmtree(self.live_dir(rec_id), ignore_errors=True)
         self.store.remove_recording(rec_id)
         return True
+
+    def retag_and_move(self, rec: dict, *, retag: bool = True) -> dict:
+        """Move a completed recording into Shows/Movies/Other with readable Plex filename and update its MP4 tags."""
+        rec_id = rec["id"]
+        old_str = rec.get("file_path")
+        if rec.get("status") != "completed" or not old_str:
+            return {"moved": False, "retagged": False, "path": old_str, "error": None}
+        old_path = Path(old_str)
+        if not old_path.is_file():
+            return {"moved": False, "retagged": False, "path": old_str, "error": "file missing"}
+        base = self.recordings_dir()
+        target = recording_target_path(base, rec, current=old_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        same_path = old_path.resolve() == target.resolve()
+        retagged = False
+        err = None
+
+        if retag:
+            tmp = target.with_name(f".{rec_id}.retag.mp4")
+            comment = f"{rec.get('channel_name') or rec['channel_id']} \u2013 {rec['title']}"
+            cmd = [self.settings.ffmpeg, "-hide_banner", "-loglevel", "warning", "-y",
+                   "-i", str(old_path), "-c", "copy", "-map", "0", "-map_metadata", "-1",
+                   "-metadata", f"comment={comment}", *media_tags(rec), str(tmp)]
+            try:
+                res = self._run(cmd, capture_output=True, timeout=REMUX_TIMEOUT)
+                if res.returncode == 0 and tmp.is_file() and tmp.stat().st_size >= MIN_OUTPUT_BYTES:
+                    os.replace(tmp, target)
+                    if not same_path:
+                        old_path.unlink(missing_ok=True)
+                    retagged = True
+                else:
+                    tmp.unlink(missing_ok=True)
+                    err = (res.stderr or b"").decode("utf-8", "replace")[-200:] or "retag failed"
+            except (OSError, subprocess.TimeoutExpired) as e:
+                tmp.unlink(missing_ok=True)
+                err = str(e)
+
+        if not retagged and not same_path:
+            shutil.move(str(old_path), str(target))
+
+        if not same_path:
+            old_sig = comskip.signals_cache_path(old_path)
+            if old_sig.is_file():
+                shutil.move(str(old_sig), str(comskip.signals_cache_path(target)))
+            _prune_empty_dirs(old_path.parent, base)
+            self.store.update_recording(rec_id, file_path=str(target))
+
+        return {"moved": not same_path, "retagged": retagged, "path": str(target), "error": err}
+
+    def organize_all(self, *, retag: bool = True) -> dict:
+        """Organize and re-tag all completed recordings into Shows / Movies / Other."""
+        total = moved = retagged = errors = 0
+        for rec in self.store.recordings():
+            if rec.get("status") != "completed" or not rec.get("file_path"):
+                continue
+            if not Path(rec["file_path"]).is_file():
+                continue
+            total += 1
+            r = self.retag_and_move(rec, retag=retag)
+            if r["moved"]:
+                moved += 1
+            if r["retagged"]:
+                retagged += 1
+            if r["error"]:
+                errors += 1
+        return {"total": total, "moved": moved, "retagged": retagged, "errors": errors}
+
+    def _probe_vcodec(self, path: Path) -> str:
+        if self._run is not subprocess.run:
+            return ""
+        ff = Path(self.settings.ffmpeg)
+        ffprobe = str(ff.with_name(ff.name.replace("ffmpeg", "ffprobe"))) if "ffmpeg" in ff.name.lower() else "ffprobe"
+        try:
+            res = self._run([ffprobe, "-v", "error", "-select_streams", "v:0",
+                             "-show_entries", "stream=codec_name", "-of", "csv=p=0", str(path)],
+                            capture_output=True, timeout=15)
+            return (res.stdout or b"").decode("utf-8", "replace").strip().lower()
+        except Exception:
+            return ""
+
+    def compress_recording(self, rec: dict) -> dict:
+        """Re-encode a completed recording to HEVC (NVENC cq 24, libx265 fallback) if not already HEVC."""
+        rec_id = rec["id"]
+        path_str = rec.get("file_path")
+        if rec.get("status") != "completed" or not path_str:
+            return {"compressed": False, "skipped": True, "saved_bytes": 0, "error": None}
+        path = Path(path_str)
+        if not path.is_file():
+            return {"compressed": False, "skipped": True, "saved_bytes": 0, "error": "file missing"}
+        if rec.get("video_codec") == "hevc" or self._probe_vcodec(path) == "hevc":
+            self.store.update_recording(rec_id, video_codec="hevc")
+            return {"compressed": False, "skipped": True, "saved_bytes": 0, "error": None}
+
+        old_size = path.stat().st_size
+        tmp = path.with_name(f".{rec_id}.hevc.mp4")
+        encoders = (
+            ["-c:v", "hevc_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "24", "-b:v", "0"],
+            ["-c:v", "libx265", "-crf", "24", "-preset", "medium"],
+        )
+        err = None
+        for vargs in encoders:
+            cmd = [self.settings.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                   "-i", str(path), "-map", "0:v:0", "-map", "0:a:0?", *vargs,
+                   "-c:a", "copy", "-movflags", "+faststart", "-map_metadata", "0", str(tmp)]
+            try:
+                res = self._run(cmd, capture_output=True, timeout=COMPRESS_TIMEOUT)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                tmp.unlink(missing_ok=True)
+                err = str(e)
+                continue
+            if res.returncode == 0 and tmp.is_file() and tmp.stat().st_size >= MIN_OUTPUT_BYTES:
+                new_size = tmp.stat().st_size
+                if new_size < old_size:
+                    os.replace(tmp, path)
+                    self.store.update_recording(rec_id, video_codec="hevc")
+                    log.info("DVR %s: compressed %s -> %s MB", rec_id, round(old_size / 1e6, 1), round(new_size / 1e6, 1))
+                    return {"compressed": True, "skipped": False, "saved_bytes": old_size - new_size, "error": None}
+                tmp.unlink(missing_ok=True)
+                self.store.update_recording(rec_id, video_codec="hevc")
+                return {"compressed": False, "skipped": True, "saved_bytes": 0, "error": None}
+            tmp.unlink(missing_ok=True)
+            err = (res.stderr or b"").decode("utf-8", "replace")[-200:] or "compress failed"
+        return {"compressed": False, "skipped": False, "saved_bytes": 0, "error": err}
+
+    def start_compress_all(self) -> dict:
+        """Start background HEVC compression of all completed recordings not yet encoded as HEVC."""
+        if self._compress_task is not None and not self._compress_task.done():
+            return dict(self.compress_state)
+        targets = [r for r in self.store.recordings()
+                   if r.get("status") == "completed" and r.get("file_path") and Path(r["file_path"]).is_file()]
+        self.compress_state = {"running": True, "total": len(targets), "done": 0,
+                               "compressed": 0, "skipped": 0, "errors": 0, "saved_bytes": 0}
+
+        async def _run_all():
+            try:
+                for rec in targets:
+                    cur = self.store.get_recording(rec["id"])
+                    if cur is None:
+                        self.compress_state["done"] += 1
+                        self.compress_state["skipped"] += 1
+                        continue
+                    res = await asyncio.to_thread(self.compress_recording, cur)
+                    self.compress_state["done"] += 1
+                    if res["compressed"]:
+                        self.compress_state["compressed"] += 1
+                        self.compress_state["saved_bytes"] += res["saved_bytes"]
+                    elif res["skipped"]:
+                        self.compress_state["skipped"] += 1
+                    else:
+                        self.compress_state["errors"] += 1
+            finally:
+                self.compress_state["running"] = False
+
+        self._compress_task = asyncio.create_task(_run_all())
+        return dict(self.compress_state)
+
+    def storage_status(self, *, warn_bytes: int = DISK_WARN_BYTES, crit_bytes: int = DISK_CRIT_BYTES) -> dict:
+        """Free/total space for the active DVR directory and any other drives holding recordings."""
+        candidates: list[Path] = [self.recordings_dir()]
+        for rec in self.store.recordings():
+            fp = rec.get("file_path")
+            if fp:
+                candidates.append(Path(fp))
+
+        seen_devs: set[tuple[int, str]] = set()
+        drives: list[dict] = []
+        for idx, p in enumerate(candidates):
+            existing = _existing_ancestor(p)
+            if existing is None:
+                continue
+            try:
+                st = os.stat(existing)
+                usage = shutil.disk_usage(existing)
+            except OSError:
+                continue
+            label = _drive_label(existing)
+            key = (st.st_dev, label.upper() if st.st_dev == 0 else "")
+            if key in seen_devs:
+                continue
+            seen_devs.add(key)
+            if usage.free < crit_bytes:
+                level = "critical"
+            elif usage.free < warn_bytes:
+                level = "low"
+            else:
+                level = "ok"
+            drives.append({
+                "drive": label,
+                "path": str(p),
+                "active": idx == 0,
+                "total_bytes": usage.total,
+                "used_bytes": usage.used,
+                "free_bytes": usage.free,
+                "free_gb": round(usage.free / (1024**3), 1),
+                "total_gb": round(usage.total / (1024**3), 1),
+                "used_pct": round(usage.used / usage.total * 100, 1) if usage.total else 0.0,
+                "level": level,
+            })
+
+        warnings = [d for d in drives if d["level"] in ("low", "critical")]
+        overall = "critical" if any(d["level"] == "critical" for d in warnings) else ("low" if warnings else "ok")
+        return {"drives": drives, "warnings": warnings, "level": overall}
 
     def shutdown(self) -> None:
         for t in [*self._ad_tasks, *self._finish_tasks]:

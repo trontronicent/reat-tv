@@ -73,6 +73,10 @@ def build(c: Core) -> APIRouter:
         store.add_recording(rec)
         return rec
 
+    @router.get("/api/dvr/storage")
+    def get_dvr_storage():
+        return c.dvr.storage_status()
+
     @router.get("/api/dvr/settings")
     def get_dvr_settings():
         return {"dvr_dir": store.get_setting("dvr_dir") or str(c.dvr.recordings_dir()),
@@ -87,7 +91,8 @@ def build(c: Core) -> APIRouter:
                 "tmdb_api_key": store.get_setting("tmdb_api_key", ""),
                 "thetvdb_api_key": store.get_setting("thetvdb_api_key", ""),
                 "retry_threshold": int(store.get_setting("dvr_retry_threshold", DEFAULT_RETRY_THRESHOLD)),
-                "retry_max": int(store.get_setting("dvr_retry_max", DEFAULT_RETRY_MAX))}
+                "retry_max": int(store.get_setting("dvr_retry_max", DEFAULT_RETRY_MAX)),
+                "compress_hevc": bool(store.get_setting("dvr_compress_hevc", False))}
 
     @router.post("/api/dvr/settings")
     def set_dvr_settings(body: DvrSettingsBody):
@@ -109,6 +114,8 @@ def build(c: Core) -> APIRouter:
             store.set_setting("dvr_auto_skip_intro", body.auto_skip_intro)
         if body.auto_skip_credits is not None:
             store.set_setting("dvr_auto_skip_credits", body.auto_skip_credits)
+        if body.compress_hevc is not None:
+            store.set_setting("dvr_compress_hevc", body.compress_hevc)
         if body.tmdb_api_key is not None:
             store.set_setting("tmdb_api_key", body.tmdb_api_key.strip())
         if body.thetvdb_api_key is not None:
@@ -270,8 +277,26 @@ def build(c: Core) -> APIRouter:
             fields["ep_label"] = s_part + e_part
         store.update_recording(rec_id, **fields)
         updated = store.get_recording(rec_id)
+        meta_keys = {"title", "series_title", "sub_title", "season", "episode", "year", "desc", "category", "media_type"}
+        if updated and updated.get("status") == "completed" and updated.get("file_path") and (meta_keys & set(fields)):
+            await asyncio.to_thread(c.dvr.retag_and_move, updated)
+            updated = store.get_recording(rec_id)
         updated["media_type"] = recording_kind(updated)
         return updated
+
+    @router.post("/api/dvr/organize")
+    async def organize_recordings():
+        """Move all completed recordings into Shows / Movies / Other and write MP4 metadata tags."""
+        return await asyncio.to_thread(c.dvr.organize_all)
+
+    @router.post("/api/dvr/compress", status_code=202)
+    async def compress_recordings():
+        """Start background HEVC compression of all completed recordings."""
+        return c.dvr.start_compress_all()
+
+    @router.get("/api/dvr/compress")
+    def compress_status():
+        return dict(c.dvr.compress_state)
 
     def _collect_shows() -> list[dict]:
         shows: dict[str, dict] = {}

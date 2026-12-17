@@ -128,6 +128,34 @@ def tail(path: Path, lines: int = 200, block: int = 256_000) -> str:
     return "\n".join(data.decode("utf-8", "replace").splitlines()[-lines:])
 
 
+def _log_files(path: Path) -> list[Path]:
+    """Current log file followed by its rotated backups (.1, .2, ...), newest first."""
+    def backup_num(p: Path) -> int:
+        suffix = p.name[len(path.name) + 1:]
+        return int(suffix) if suffix.isdigit() else 999
+
+    backups = sorted(path.parent.glob(f"{path.name}.*"), key=backup_num) if path.parent.exists() else []
+    return [p for p in (path, *backups) if p.is_file()]
+
+
+def tail_filtered(path: Path, tokens: tuple[str, ...], lines: int = 200) -> str:
+    """The last `lines` matching entries across `path` and its rotated backups."""
+    hits: list[str] = []
+    for file in _log_files(path):
+        try:
+            text = file.read_text("utf-8", "replace")
+        except OSError:
+            continue
+        for line in reversed(text.splitlines()):
+            if any(tok in line for tok in tokens):
+                hits.append(line)
+                if len(hits) >= lines:
+                    hits.reverse()
+                    return "\n".join(hits)
+    hits.reverse()
+    return "\n".join(hits)
+
+
 class RequestLog:
     """Plain ASGI: crashes with traceback and status 500+ logged as errors, and at "debug" level every request with its duration."""
 

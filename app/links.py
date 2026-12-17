@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -19,6 +20,8 @@ log = logging.getLogger("reat-tv")
 MARGIN = 300       # renew this many seconds before expiry
 RETRY = 300        # after an attempt, not sooner than this
 EVERY = 1800       # without an expiry date: how often
+RETRY_404 = 60     # after a 404 on the stream: retry every minute
+MAX_404_RETRIES = 3
 
 
 def write_link(path: str, old: str, new: str) -> None:
@@ -43,9 +46,47 @@ class Links:
         self.checked: dict[str, float] = {}
         self.expires: dict[str, int | None] = {}
         self.missing: set[str] = set()          # plugins already reported (the warning shouldn't repeat every minute)
+        self._lock = threading.Lock()
+        self._retry_404_left: dict[str, int] = {}
+        self._retry_404_at: dict[str, float] = {}
+        self._exhausted_404_url: dict[str, str] = {}
+
+    def report_404(self, cid: str) -> None:
+        """Schedule up to MAX_404_RETRIES link re-fetches (1 minute apart) when a stream returns 404."""
+        if is_web(self.playlist.url):
+            return
+        ch = next((c for c in self.playlist.channels if c.id == cid and c.plugin), None)
+        if ch is None:
+            return
+        with self._lock:
+            if self._exhausted_404_url.get(cid) == ch.url or self._retry_404_left.get(cid, 0) > 0:
+                return
+            self._retry_404_left[cid] = MAX_404_RETRIES
+            self._retry_404_at[cid] = self.clock()
+
+    def _clear_404_retry(self, cid: str) -> None:
+        with self._lock:
+            self._retry_404_left.pop(cid, None)
+            self._retry_404_at.pop(cid, None)
+            self._exhausted_404_url.pop(cid, None)
+
+    def _advance_404_retry(self, ch: Channel) -> None:
+        with self._lock:
+            left = self._retry_404_left.get(ch.id, 0) - 1
+            if left > 0:
+                self._retry_404_left[ch.id] = left
+                self._retry_404_at[ch.id] = self.clock() + RETRY_404
+            else:
+                self._retry_404_left.pop(ch.id, None)
+                self._retry_404_at.pop(ch.id, None)
+                self._exhausted_404_url[ch.id] = ch.url
 
     def due(self, ch: Channel) -> bool:
-        now, checked = self.clock(), self.checked.get(ch.id)
+        now = self.clock()
+        with self._lock:
+            if self._retry_404_left.get(ch.id, 0) > 0:
+                return now >= self._retry_404_at.get(ch.id, 0.0)
+        checked = self.checked.get(ch.id)
         if checked is None:
             return True
         if now - checked < RETRY:
@@ -60,22 +101,31 @@ class Links:
             self.renew(ch, ch.id in running)
 
     def renew(self, ch: Channel, running: bool) -> None:
+        with self._lock:
+            retrying_404 = self._retry_404_left.get(ch.id, 0) > 0
         self.checked[ch.id] = self.clock()
         plugin = self.find(ch.plugin)
         if plugin is None:
             if ch.plugin not in self.missing:
                 self.missing.add(ch.plugin)
                 log.warning("Link plugin %s is missing, switched off or has no stream_url", ch.plugin)
+            if retrying_404:
+                self._clear_404_retry(ch.id)
             return
         try:
             url, ends = epgplugins.resolve(plugin, ch, self.work_dir)
             self.expires[ch.id] = ends
             if url == ch.url:
+                if retrying_404:
+                    self._advance_404_retry(ch)
                 return
             write_link(self.playlist.url, ch.url, url)
         except Exception as e:  # the old address stays in place, the next attempt comes on its own
             log.warning("Link plugin %s failed for %s: %s", ch.plugin, ch.name, type(e).__name__)
+            if retrying_404:
+                self._advance_404_retry(ch)
             return
+        self._clear_404_retry(ch.id)
         self.playlist.refresh(force=True)
         log.info("New stream link for %s", ch.name)
-        self.renewed(ch.id, running and ends is not None)
+        self.renewed(ch.id, running and (ends is not None or retrying_404))

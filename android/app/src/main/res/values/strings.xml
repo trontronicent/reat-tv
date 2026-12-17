@@ -29,8 +29,8 @@
     <string name="dlg_cancel">Cancel</string>
     <string name="dlg_bad">No Reat TV at %1$s</string>
     <string name="starting">Starting %1$s …</string>
-    <string name="play_error">Playback error: %1$s</string>
-    <string name="reconnecting">Connection to Reat TV lost (%1$s)\nRetry %2$d in %3$d s · trying for another %4$d min</string>
+    <string name="play_error">Playback error:\n%1$s</string>
+    <string name="reconnecting">Connection to Reat TV lost:\n%1$s\nRetry %2$d in %3$d s · trying for another %4$d min</string>
     <string name="press_ok_retry">Press OK to try again.</string>
     <string name="load_retrying">Reat TV is not answering (%1$s). Retrying in %2$d s …</string>
     <string name="hint_player">▲▼ switch channel · OK info · Back list</string>
@@ -87,4 +87,32 @@
     <string name="lang_en" translatable="false">English</string>
     <string name="settings_server">Server (%1$s)</string>
     <string name="settings_server_none">not connected</string>
+    <string name="err_http_forbidden">Access denied by server (HTTP %1$d)</string>
+    <string name="err_http_not_found">Stream or recording not found (HTTP %1$d)</string>
+    <string name="err_http_timeout">Server took too long to respond (HTTP %1$d)</string>
+    <string name="err_http_too_many">Too many requests to server (HTTP %1$d)</string>
+    <string name="err_http_server">Server or channel stream currently unavailable (HTTP %1$d)</string>
+    <string name="err_http_other">Unexpected server response (HTTP %1$d)</string>
+    <string name="err_io_network_failed">Could not connect to server (check Wi-Fi or Reat TV server)</string>
+    <string name="err_io_network_timeout">Connection or stream load timed out</string>
+    <string name="err_io_bad_content_type">Server did not return a valid video stream</string>
+    <string name="err_io_bad_http">Server returned an invalid HTTP status</string>
+    <string name="err_io_not_found">Stream or file not found</string>
+    <string name="err_io_no_permission">No permission to read this source</string>
+    <string name="err_io_cleartext">Unencrypted HTTP connection was blocked</string>
+    <string name="err_io_range">Requested stream position is out of range</string>
+    <string name="err_io_generic">Network or stream read error</string>
+    <string name="err_parse_container">Video stream or file is damaged</string>
+    <string name="err_parse_manifest">Stream playlist (M3U8) is invalid or empty</string>
+    <string name="err_parse_unsupported">Video or playlist format is not supported</string>
+    <string name="err_behind_live">Playback fell too far behind the live stream</string>
+    <string name="err_timeout">Playback timed out</string>
+    <string name="err_decoder_init">Video or audio decoder failed to start</string>
+    <string name="err_decoder_query">No suitable media decoder found on this device</string>
+    <string name="err_decoding_failed">Failed to decode video or audio stream</string>
+    <string name="err_decoding_exceeds">Video resolution or codec exceeds this device\'s capabilities</string>
+    <string name="err_decoding_unsupported">Video or audio codec is not supported</string>
+    <string name="err_audio_track">Audio output failed to play</string>
+    <string name="err_drm">Protected content license error (DRM)</string>
+    <string name="err_unknown">Unknown playback error</string>
 </resources>

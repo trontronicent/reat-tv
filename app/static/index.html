@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#07090c">
   <title>Reat TV · IPTV Cast</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%2307090c'/%3E%3Crect x='5' y='8' width='22' height='15' rx='1.5' fill='none' stroke='%2319e3c2' stroke-width='2.5'/%3E%3Cpath d='M12 27h8' stroke='%2319e3c2' stroke-width='2.5'/%3E%3Ccircle cx='16' cy='15.5' r='3' fill='%23ff2d55'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/style.css?v=20261202c">
+  <link rel="stylesheet" href="/static/style.css?v=20261217a">
 </head>
 <body>
 <header class="top">
@@ -95,6 +95,7 @@
       </div>
       <div id="count"></div>
     </div>
+    <div id="diskBanner" class="notice disk-banner" role="alert" hidden></div>
     <div id="notice" class="notice" role="status" hidden></div>
     <div id="hint" hidden data-i18n="hint.reorder">Zum Ordnen der Favoriten ☰ ziehen oder ▲▼ benutzen.</div>
     <div id="list"><div class="emptylist" data-i18n="list.loading">Senderliste wird geladen …</div></div>
@@ -296,6 +297,9 @@
             <option value="app" data-i18n="log.f.app">Alles</option>
             <option value="gateway" data-i18n="log.f.gateway">Vorposten</option>
           </select>
+          <select id="logPlugin" aria-label="Plugin" data-i18n-attr="aria-label:log.plugin" hidden>
+            <option value="" data-i18n="log.p.all">Alle Einträge</option>
+          </select>
           <button id="logShow" class="ghost" type="button" data-i18n="log.show">Anzeigen</button>
         </div>
         <pre id="logText" hidden></pre>
@@ -313,6 +317,7 @@
           <label><span data-i18n="dvr.settings.thetvdbKey">TheTVDB API-Key (optional)</span> <input id="dvrThetvdbKey" type="password" autocomplete="off" placeholder="Optional für TheTVDB v4" data-i18n-attr="placeholder:dvr.settings.thetvdbPh"></label>
           <label class="chk pbspan"><input id="dvrDetectAds" type="checkbox"> <span data-i18n="dvr.settings.detectAds">Werbung nach Aufnahme erkennen</span></label>
           <label class="chk pbspan"><input id="dvrDetectMarkers" type="checkbox"> <span data-i18n="dvr.settings.detectMarkers">Vorlauf, Intro &amp; Abspann erkennen</span></label>
+          <label class="chk pbspan"><input id="dvrCompressHevc" type="checkbox"> <span data-i18n="dvr.settings.compressHevc">Aufnahmen nach Abschluss mit HEVC komprimieren (platzsparend)</span></label>
           <label class="chk"><input id="dvrAutoSkipAds" type="checkbox"> <span data-i18n="dvr.settings.autoSkipAds">Werbung automatisch überspringen</span></label>
           <label class="chk"><input id="dvrAutoSkipPreroll" type="checkbox"> <span data-i18n="dvr.settings.autoSkipPreroll">Vorlauf automatisch überspringen</span></label>
           <label class="chk"><input id="dvrAutoSkipIntro" type="checkbox"> <span data-i18n="dvr.settings.autoSkipIntro">Intro automatisch überspringen</span></label>
@@ -320,6 +325,8 @@
         </div>
         <div class="autorow dvrset-acts">
           <button id="dvrSettingsSave" class="primary" type="button" data-i18n="dvr.settings.save">Speichern</button>
+          <button id="dvrOrganizeBtn" class="ghost" type="button" data-i18n="dvr.settings.organize" data-i18n-attr="title:dvr.settings.organizeTip">Aufnahmen sortieren &amp; taggen</button>
+          <button id="dvrCompressBtn" class="ghost" type="button" data-i18n="dvr.settings.compress" data-i18n-attr="title:dvr.settings.compressTip">Aufnahmen komprimieren (HEVC)</button>
         </div>
       </section>
 
@@ -556,6 +563,25 @@
     </div>
   </form>
 </dialog>
+<dialog id="fbDlg" aria-labelledby="fbDlgTitle">
+  <form id="fbDlgForm" method="dialog">
+    <button id="fbDlgClose" class="dlgx" type="button" aria-label="Schließen" data-i18n-attr="aria-label:sd.close">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+    <h3 id="fbDlgTitle"></h3>
+    <p class="hnote" id="fbPrimary"></p>
+    <div id="fbActiveRow" class="autorow" hidden>
+      <span id="fbActiveText"></span>
+      <button id="fbReset" class="ghost small" type="button" data-i18n="fb.reset">Primär wieder testen</button>
+    </div>
+    <div id="fbList" class="fblist"></div>
+    <menu>
+      <button id="fbCancel" class="ghost" type="button" data-i18n="dlg.cancel">Abbrechen</button>
+      <button id="fbSave" type="button" data-i18n="fb.save">Speichern</button>
+    </menu>
+  </form>
+</dialog>
+
 <dialog id="dlg" aria-labelledby="dlgTitle" aria-describedby="dlgMsg">
   <form id="dlgForm" method="dialog">
     <h3 id="dlgTitle"></h3>

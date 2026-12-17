@@ -17,8 +17,12 @@ def build(c: Core) -> APIRouter:
         """Gentle test of the source (playlist + a few KB), always only one at a time."""
         ch = c.channel_or_404(body.id)
         async with c.test_lock:
-            r = await streamtest.check_stream(c.client, ch, probe=c.probe)
+            r = await streamtest.check_stream_with_fallback(
+                c.client, ch, c.fallbacks, primary=c.book.primary(ch.id), probe=c.probe
+            )
         store.set_checks([(ch.id, r["ok"], r["error"], r["info"])])  # remember the offline flag and properties
+        if c.fallbacks is not None and (fb := c.fallbacks.active_info(ch.id)):
+            r = {**r, "fallback_active": fb}
         return r
 
     @router.post("/api/test/extended")
@@ -28,7 +32,16 @@ def build(c: Core) -> APIRouter:
         dur = max(1.0, min(180.0, float(body.duration)))
         async with c.test_lock:
             r = await streamtest.check_stability(c.client, ch, duration=dur, probe=c.probe)
+            if not r["ok"] and c.fallbacks is not None:
+                nxt = c.fallbacks.report_failure(c.book.primary(ch.id) or ch, ch.url)
+                if nxt is not None and nxt.url != ch.url:
+                    r2 = await streamtest.check_stability(c.client, nxt, duration=dur, probe=c.probe)
+                    if r2["ok"]:
+                        c.fallbacks.report_ok(ch.id, nxt.url)
+                        r = r2
         store.set_checks([(ch.id, r["ok"], r["error"], r["info"])])
+        if c.fallbacks is not None and (fb := c.fallbacks.active_info(ch.id)):
+            r = {**r, "fallback_active": fb}
         return r
 
     @router.post("/api/online")
@@ -47,7 +60,7 @@ def build(c: Core) -> APIRouter:
         found = {cid: ch for cid in body.ids[:20000] if (ch := c.book.lookup(cid)) is not None}
         if not found:
             raise HTTPException(400, "Keine Sender zum Testen")
-        batch.start(list(found.values()))
+        batch.start(list(found.values()), fallbacks=c.fallbacks, primary_lookup=c.book.primary)
         return batch.status(0) | {"changes": []}
 
     @router.get("/api/testrun")

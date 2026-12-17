@@ -88,6 +88,8 @@ def start_background(c: Core) -> None:
             if moved or new & c.book.guide_relevant():
                 c.start_epg_refresh()      # the guide is keyed to the channel id: these need it now, not tomorrow
             # other new ids (channels nobody watches yet) get their guide with the regular daily refresh
+        if c.fallbacks is not None:
+            await asyncio.to_thread(c.fallbacks.warm_saved_lists)
 
     async def epg_loop():
         await asyncio.to_thread(lambda: c.epg.refresh_if_stale(c.book.with_kept(), c.selected_countries(), prefs=c.epg_prefs()))
@@ -99,6 +101,7 @@ def start_background(c: Core) -> None:
             c.transcoder.stop_channel(cid)
 
     links = Links(c.playlist, lambda name: c.epg.link_plugin(name, c.epg_prefs()), c.epg.work_dir, link_renewed)
+    c.on_stream_404 = links.report_404
 
     async def link_loop():
         await asyncio.to_thread(links.tick, set(c.book.active))
@@ -123,6 +126,8 @@ def start_background(c: Core) -> None:
     bg.every(60, series_loop)
     bg.spawn(asyncio.to_thread(c.planner.encoders))
     bg.spawn(check_model())
+    if c.fallbacks is not None:
+        bg.spawn(asyncio.to_thread(c.fallbacks.warm_saved_lists))
 
 
 def create_app(settings: Settings, **services) -> FastAPI:

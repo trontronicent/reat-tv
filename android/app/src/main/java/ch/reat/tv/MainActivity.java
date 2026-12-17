@@ -50,6 +50,7 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
     private final Reconnect reconnect = new Reconnect();
     private final Runnable retryDiscover = this::discover;
     private final Runnable retryLoad = this::load;
+    private NetGuard netGuard;
 
     private final Runnable tick = new Runnable() {
         @Override
@@ -162,6 +163,19 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
     @Override
     protected void onResume() {
         super.onResume();
+        if (netGuard == null) {
+            netGuard = new NetGuard(this, false, () -> {
+                if (!loaded) {
+                    Log.i(TAG, "Main network recovered, retrying immediately");
+                    reconnect.reset();
+                    main.removeCallbacks(retryDiscover);
+                    main.removeCallbacks(retryLoad);
+                    if (Repo.base != null) load();
+                    else discover();
+                }
+            });
+        }
+        netGuard.start();
         main.post(tick);
         main.postDelayed(epgRefresh, loaded ? 0 : EPG_REFRESH_MS);
         String last = Repo.lastChannel(this);
@@ -174,6 +188,7 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
     @Override
     protected void onPause() {
         super.onPause();
+        if (netGuard != null) netGuard.stop();
         main.removeCallbacks(tick);
         main.removeCallbacks(epgRefresh);
     }
@@ -181,6 +196,7 @@ public class MainActivity extends Activity implements ChannelAdapter.Listener {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        if (netGuard != null) netGuard.stop();
         main.removeCallbacks(retryDiscover);
         main.removeCallbacks(retryLoad);
         io.shutdownNow();

@@ -17,6 +17,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from app.logsetup import mask
 from app.playlist import Channel
 from app.proxy import upstream_headers
 from app.streaminfo import clean, dash_info, fill_missing, hls_master_info, split_codecs, with_video_bitrate
@@ -37,8 +38,26 @@ KEY_IV_RE = re.compile(r"IV=0[xX]([0-9A-Fa-f]+)")
 RANGE_TOTAL_RE = re.compile(r"/(\d+)\s*$")
 
 
+ERROR_HEADERS = ("server", "www-authenticate", "retry-after", "cf-ray", "x-cache", "location", "content-type")
+
+
 class ProbeError(Exception):
     pass
+
+
+def _http_error(r: httpx.Response) -> ProbeError:
+    """Format an HTTP >= 400 status together with diagnostic response headers (if present)."""
+    parts = []
+    for name in ERROR_HEADERS:
+        val = r.headers.get(name, "").strip()
+        if val:
+            if name == "location":
+                val = mask(val)
+            parts.append(f"{name}: {' '.join(val.split())[:60]}")
+            if len(parts) >= 3:
+                break
+    suffix = f" [{', '.join(parts)}]" if parts else ""
+    return ProbeError(f"Quelle antwortet mit Status {r.status_code}{suffix}")
 
 
 async def _read_head(client: httpx.AsyncClient, url: str, channel: Channel, limit: int,
@@ -54,7 +73,7 @@ async def _read_head(client: httpx.AsyncClient, url: str, channel: Channel, limi
         async with client.stream("GET", url, headers=headers,
                                  timeout=httpx.Timeout(6, read=6)) as r:
             if r.status_code >= 400:
-                raise ProbeError(f"Quelle antwortet mit Status {r.status_code}")
+                raise _http_error(r)
             buf = bytearray()
             async for chunk in r.aiter_bytes():
                 buf += chunk
@@ -281,6 +300,31 @@ async def check_stream(client: httpx.AsyncClient, ch: Channel, timeout: float = 
             "ms": round((time.monotonic() - started) * 1000), "error": msg, "info": {}}
 
 
+async def check_stream_with_fallback(client: httpx.AsyncClient, ch: Channel, fallbacks=None,
+                                     primary: Channel | None = None, timeout: float = 12.0,
+                                     probe: Callable[..., dict] | None = None) -> dict:
+    """Check `ch`, and if it fails and `fallbacks` has a healthy backup, activate and test the backup."""
+    r = await check_stream(client, ch, timeout, probe)
+    if r["ok"]:
+        if fallbacks is not None:
+            fallbacks.report_ok(ch.id, ch.url)
+        return r
+    if fallbacks is None:
+        return r
+    base = primary or ch
+    cur = ch
+    for _ in range(2):
+        nxt = fallbacks.report_failure(base, cur.url)
+        if nxt is None or nxt.url == cur.url:
+            break
+        cur = nxt
+        r2 = await check_stream(client, cur, timeout, probe)
+        if r2["ok"]:
+            fallbacks.report_ok(ch.id, cur.url)
+            return r2
+    return r
+
+
 STABILITY_DURATION = 60.0
 
 
@@ -303,7 +347,7 @@ async def _fetch_all(client: httpx.AsyncClient, url: str, ch: Channel, timeout: 
         async with client.stream("GET", url, headers=headers,
                                  timeout=httpx.Timeout(min(timeout, 6.0), read=timeout)) as r:
             if r.status_code >= 400:
-                raise ProbeError(f"Quelle antwortet mit Status {r.status_code}")
+                raise _http_error(r)
             buf = bytearray()
             async for chunk in r.aiter_bytes():
                 buf += chunk
@@ -479,13 +523,17 @@ class BatchTest:
         self.total = self.done = self.ok = self.offline = 0
         self.results: list[tuple[str, bool, str | None, dict]] = []
         self._task: asyncio.Task | None = None
+        self._fallbacks = None
+        self._primary_lookup = None
 
-    def start(self, channels: list[Channel]) -> None:
+    def start(self, channels: list[Channel], *, fallbacks=None, primary_lookup=None) -> None:
         if self.running:
             raise RuntimeError("Test läuft bereits")
         self.running = True
         self.total, self.done, self.ok, self.offline = len(channels), 0, 0, 0
         self.results = []
+        self._fallbacks = fallbacks
+        self._primary_lookup = primary_lookup
         self._task = asyncio.create_task(self._run(channels))
         # even if the run is cancelled before it started, `running` must not stay stuck
         self._task.add_done_callback(lambda _t: setattr(self, "running", False))
@@ -554,7 +602,8 @@ class BatchTest:
                     continue
                 busy[host] = busy.get(host, 0) + 1
                 try:
-                    r = await check_stream(self.client, ch, self.timeout, self.probe)
+                    prim = self._primary_lookup(ch.id) if self._primary_lookup else ch
+                    r = await check_stream_with_fallback(self.client, ch, self._fallbacks, prim, self.timeout, self.probe)
                 finally:
                     busy[host] -= 1
                     freed.set()
@@ -579,7 +628,9 @@ class BatchTest:
 
     def status(self, since: int = 0) -> dict:
         since = max(0, min(since, len(self.results)))
+        fb = self._fallbacks
         return {"running": self.running, "total": self.total, "done": self.done, "ok": self.ok,
                 "offline": self.offline, "next": len(self.results),
-                "changes": [{"id": i, "ok": ok, "error": err, "info": info}
+                "changes": [{"id": i, "ok": ok, "error": err, "info": info,
+                             **({"fallback_active": info_fb} if fb is not None and (info_fb := fb.active_info(i)) else {})}
                             for i, ok, err, info in self.results[since:]]}

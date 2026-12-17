@@ -24,7 +24,11 @@ import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.Timeline;
+import androidx.media3.datasource.DataSource;
+import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.datasource.HttpDataSource;
+import androidx.media3.datasource.TransferListener;
 import androidx.media3.exoplayer.DecoderCounters;
 import androidx.media3.exoplayer.DecoderReuseEvaluation;
 import androidx.media3.exoplayer.DefaultLoadControl;
@@ -33,6 +37,8 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.exoplayer.hls.HlsMediaSource;
 import androidx.media3.exoplayer.source.LoadEventInfo;
 import androidx.media3.exoplayer.source.MediaLoadData;
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
 import androidx.media3.ui.PlayerView;
 
 import java.io.IOException;
@@ -77,7 +83,10 @@ public class PlayerActivity extends Activity {
     private int pendingIndex;   // shown in the info bar while zapping
     /** Server gone (restart, Wi-Fi): retry for Reconnect.WINDOW_MS, then wait for OK. */
     private final Reconnect reconnect = new Reconnect();
+    private NetGuard netGuard;
+    private boolean reconnecting;
     private boolean gaveUp;
+    private long lastLiveEdgeJumpMs;
     private long lastEpgRefreshMs;
     private boolean epgRefreshing;
 
@@ -163,6 +172,18 @@ public class PlayerActivity extends Activity {
             finish();
             return;
         }
+        if (netGuard == null) {
+            netGuard = new NetGuard(this, true, () -> {
+                if (player != null && (reconnecting || gaveUp)) {
+                    Log.i(TAG, "LIVE network recovered, reconnecting immediately");
+                    gaveUp = false;
+                    reconnect.reset();
+                    main.removeCallbacks(retry);
+                    restart();
+                }
+            });
+        }
+        netGuard.start();
         createPlayer();
         play(index);
         main.post(ticker);
@@ -172,7 +193,9 @@ public class PlayerActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
+        if (netGuard != null) netGuard.stop();
         main.removeCallbacksAndMessages(null);
+        reconnecting = false;
         summary("stop");
         if (player != null) {
             player.release();
@@ -189,21 +212,38 @@ public class PlayerActivity extends Activity {
     // ---- player
 
     private void createPlayer() {
-        // /stream/{id}.m3u8?t=box holds the request until 3 segments exist (up to 40 s on the server): long read timeout.
-        DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
+        // /stream/{id}.m3u8?t=box holds the request until 3 segments exist (up to 40 s on cold start), while
+        // /tx/ segments and media playlists must fail fast (10 s) so a dead Wi-Fi socket doesn't outlast the HLS window.
+        DefaultHttpDataSource.Factory startHttp = new DefaultHttpDataSource.Factory()
                 .setUserAgent(Api.USER_AGENT)
-                .setConnectTimeoutMs(15_000)
+                .setConnectTimeoutMs(8_000)
                 .setReadTimeoutMs(45_000)
                 .setAllowCrossProtocolRedirects(true);
+        DefaultHttpDataSource.Factory segHttp = new DefaultHttpDataSource.Factory()
+                .setUserAgent(Api.USER_AGENT)
+                .setConnectTimeoutMs(5_000)
+                .setReadTimeoutMs(10_000)
+                .setAllowCrossProtocolRedirects(true);
+        DataSource.Factory routingHttp = () -> new RoutingHttpDataSource(startHttp.createDataSource(), segHttp.createDataSource());
+        LoadErrorHandlingPolicy errorPolicy = new DefaultLoadErrorHandlingPolicy(6) {
+            @Override
+            public long getRetryDelayMsFor(@NonNull LoadErrorInfo info) {
+                if (info.exception instanceof HttpDataSource.InvalidResponseCodeException) {
+                    int code = ((HttpDataSource.InvalidResponseCodeException) info.exception).responseCode;
+                    if (code == 404 || code == 410 || code == 403) return C.TIME_UNSET;
+                }
+                return Math.min((long) info.errorCount * 1000L, 4000L);
+            }
+        };
         DefaultLoadControl load = new DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
                         Math.max(START_BUFFER_MS, DefaultLoadControl.DEFAULT_MIN_BUFFER_MS),
-                        DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
+                        60_000,
                         START_BUFFER_MS,
                         DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS)
                 .build();
         player = new ExoPlayer.Builder(this)
-                .setMediaSourceFactory(new HlsMediaSource.Factory(http))
+                .setMediaSourceFactory(new HlsMediaSource.Factory(routingHttp).setLoadErrorHandlingPolicy(errorPolicy))
                 .setLoadControl(load)
                 .build();
         player.addAnalyticsListener(new Stats());
@@ -214,6 +254,50 @@ public class PlayerActivity extends Activity {
             }
         });
         playerView.setPlayer(player);
+    }
+
+    /** Routes cold-start /stream/ requests to a long-timeout source and /tx/ segments to a fast-timeout source. */
+    private static final class RoutingHttpDataSource implements DataSource {
+        private final DataSource startSrc, segSrc;
+        private DataSource active;
+
+        RoutingHttpDataSource(DataSource startSrc, DataSource segSrc) {
+            this.startSrc = startSrc;
+            this.segSrc = segSrc;
+        }
+
+        @Override
+        public void addTransferListener(@NonNull TransferListener listener) {
+            startSrc.addTransferListener(listener);
+            segSrc.addTransferListener(listener);
+        }
+
+        @Override
+        public long open(@NonNull DataSpec spec) throws IOException {
+            String path = spec.uri.getPath();
+            active = (path != null && path.startsWith("/stream/")) ? startSrc : segSrc;
+            return active.open(spec);
+        }
+
+        @Override
+        public int read(@NonNull byte[] buffer, int offset, int length) throws IOException {
+            return active.read(buffer, offset, length);
+        }
+
+        @Override
+        public Uri getUri() {
+            return active != null ? active.getUri() : null;
+        }
+
+        @Override
+        public Map<String, List<String>> getResponseHeaders() {
+            return active != null ? active.getResponseHeaders() : java.util.Collections.emptyMap();
+        }
+
+        @Override
+        public void close() throws IOException {
+            if (active != null) active.close();
+        }
     }
 
     private List<Api.Channel> chans() {
@@ -227,6 +311,7 @@ public class PlayerActivity extends Activity {
         summary("zap");
         index = pendingIndex = i;
         reconnect.reset();
+        reconnecting = false;
         gaveUp = false;
         main.removeCallbacks(retry);
         Api.Channel c = list.get(i);
@@ -252,11 +337,28 @@ public class PlayerActivity extends Activity {
             player.prepare();
             return;
         }
+        // A 404 on a single rolled-off /tx/ segment (not a gone session) recovers fastest by jumping to live edge.
+        if (error.getCause() instanceof HttpDataSource.InvalidResponseCodeException) {
+            HttpDataSource.InvalidResponseCodeException httpErr =
+                    (HttpDataSource.InvalidResponseCodeException) error.getCause();
+            String path = httpErr.dataSpec.uri.getPath();
+            long now = SystemClock.elapsedRealtime();
+            if (httpErr.responseCode == 404 && path != null && path.contains("/seg")
+                    && now - lastLiveEdgeJumpMs > 10_000) {
+                lastLiveEdgeJumpMs = now;
+                Log.i(TAG, "LIVE segment 404 (" + path + "), jumping to live edge");
+                player.seekToDefaultPosition();
+                player.prepare();
+                player.play();
+                return;
+            }
+        }
+        reconnecting = true;
         long delay = reconnect.next();
         main.removeCallbacks(retry);
         if (delay >= 0) {
             spinner.setVisibility(View.VISIBLE);
-            message.setText(getString(R.string.reconnecting, shortMsg(error), reconnect.attempt(), delay / 1000,
+            message.setText(getString(R.string.reconnecting, PlaybackErrors.describe(this, error), reconnect.attempt(), delay / 1000,
                     reconnect.secondsLeft() / 60 + 1));
             message.setVisibility(View.VISIBLE);
             main.postDelayed(retry, delay);
@@ -264,7 +366,7 @@ public class PlayerActivity extends Activity {
             gaveUp = true;
             Log.w(TAG, "RECONNECT gave up ch=" + (c != null ? c.id : "?") + " after " + reconnect.attempt() + " attempts");
             spinner.setVisibility(View.GONE);
-            message.setText(getString(R.string.play_error, shortMsg(error)) + "\n" + getString(R.string.press_ok_retry));
+            message.setText(getString(R.string.play_error, PlaybackErrors.describe(this, error)) + "\n" + getString(R.string.press_ok_retry));
             message.setVisibility(View.VISIBLE);
         }
     }
@@ -286,12 +388,6 @@ public class PlayerActivity extends Activity {
 
     private static MediaItem item(String url) {
         return new MediaItem.Builder().setUri(Uri.parse(url)).setMimeType(MimeTypes.APPLICATION_M3U8).build();
-    }
-
-    private static String shortMsg(PlaybackException e) {
-        Throwable t = e.getCause();
-        String m = t != null && t.getMessage() != null ? t.getMessage() : e.getErrorCodeName();
-        return m.length() > 160 ? m.substring(0, 160) + "…" : m;
     }
 
     private Api.Channel current() {
@@ -554,6 +650,7 @@ public class PlayerActivity extends Activity {
                 if (!wasReady) Log.i(TAG, "READY ch=" + statCh + " after " + (now - startWall) + "ms");
                 wasReady = true;
                 reconnect.reset();
+                reconnecting = false;
                 gaveUp = false;
                 spinner.setVisibility(View.GONE);
                 message.setVisibility(View.GONE);

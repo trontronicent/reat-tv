@@ -184,7 +184,23 @@ function renderLogging() {
   $('#logLevel').value = logCfg.level;
   $('#logMax').value = logCfg.max_mb;
   $('#logFiles').value = logCfg.files;
-  for (const id of ['#logLevel', '#logMax', '#logFiles', '#logFile', '#logShow']) $(id).disabled = !logCfg.this_pc;
+  for (const id of ['#logLevel', '#logMax', '#logFiles', '#logFile', '#logPlugin', '#logShow']) $(id).disabled = !logCfg.this_pc;
+  const plugins = logCfg.plugins || [];
+  const sel = $('#logPlugin');
+  const prev = sel.value;
+  sel.innerHTML = '';
+  const allOpt = document.createElement('option');
+  allOpt.value = '';
+  allOpt.textContent = t('log.p.all');
+  sel.appendChild(allOpt);
+  for (const p of plugins) {
+    const opt = document.createElement('option');
+    opt.value = p.id;
+    opt.textContent = p.name && p.name !== p.id ? `${p.name} (${p.id})` : p.id;
+    sel.appendChild(opt);
+  }
+  sel.value = plugins.some((p) => p.id === prev) ? prev : '';
+  sel.hidden = !plugins.length;
   const total = logCfg.stored.reduce((a, f) => a + f.size, 0);
   $('#logHint').textContent = (logCfg.this_pc ? t('log.where', { folder: logCfg.folder, size: fmtSize(total) }) : t('net.pcOnly')) +
     (logCfg.level === 'debug' ? ' ' + t('log.debugNote') : '');
@@ -197,15 +213,21 @@ async function saveLogging() {
   renderLogging();
 }
 ['#logLevel', '#logMax', '#logFiles'].forEach((id) => $(id).addEventListener('change', saveLogging));
-$('#logShow').onclick = async () => {
+async function loadLogTail() {
   const box = $('#logText');
   try {
-    const r = await api(`/api/logging/tail?file=${$('#logFile').value}&lines=300`);
+    const plugin = $('#logPlugin').value;
+    const qs = plugin ? `&plugin=${encodeURIComponent(plugin)}` : '';
+    const r = await api(`/api/logging/tail?file=${$('#logFile').value}&lines=300${qs}`);
     box.textContent = r.text || t('log.empty');
     box.hidden = false;
     box.scrollTop = box.scrollHeight;
   } catch (err) { say(err.message, true); }
-};
+}
+$('#logShow').onclick = loadLogTail;
+['#logFile', '#logPlugin'].forEach((id) => $(id).addEventListener('change', () => {
+  if (!$('#logText').hidden) loadLogTail();
+}));
 
 /* ---------- Einstellungen: Windows-Autostart ---------- */
 let autostart = null;
@@ -366,13 +388,15 @@ function renderLists() {
   const box = $('#savedLists');
   if (!lists) { box.textContent = t('status.fail'); return; }
   const busy = testRunning;
-  box.innerHTML = lists.lists.map((r) => {
+  box.innerHTML = lists.lists.map((r, idx) => {
     const on = r.url === lists.active, base = r.url === lists.default;
     const parts = [r.count != null ? t('pl.info', { n: r.count }) : '', r.updated ? t('ls.updated', { age: listAge(r.updated) }) : '',
       r.tested ? t('ls.tested', { ok: r.ok, offline: r.offline, age: listAge(r.tested) }) : ''].filter(Boolean).join(' · ');
     const running = busy && lists.testing === r.url;
     return `<div class="lrow${on ? ' on' : ''}" data-url="${esc(r.url)}"><div class="lname"><code>${esc(r.url)}</code>${on ? `<em class="here">${esc(t('ls.active'))}</em>` : ''}` +
       `<small>${esc(running && testState ? t('test.running', testState) : parts)}</small></div><div class="lbtns">` +
+      `<button class="ghost small" data-do="up" type="button" title="${esc(t('ls.up'))}" aria-label="${esc(t('ls.up'))}"${idx === 0 ? ' disabled' : ''}>▲</button>` +
+      `<button class="ghost small" data-do="down" type="button" title="${esc(t('ls.down'))}" aria-label="${esc(t('ls.down'))}"${idx === lists.lists.length - 1 ? ' disabled' : ''}>▼</button>` +
       (on ? '' : `<button class="ghost small" data-do="load" type="button">${esc(t('pl.load'))}</button>`) +
       `<button class="ghost small" data-do="refresh" type="button">${esc(t('ls.refresh'))}</button>` +
       (running ? `<button class="ghost small" data-do="stop" type="button">${esc(t('test.stop'))}</button>`
@@ -406,6 +430,14 @@ $('#savedLists').addEventListener('click', async (e) => {
     } else if (what === 'stop') {
       await api('/api/testrun/stop', {});
       setTimeout(pollTest, 400);
+    } else if (what === 'up' || what === 'down') {
+      const urls = lists.lists.map((r) => r.url);
+      const idx = urls.indexOf(url);
+      const to = what === 'up' ? idx - 1 : idx + 1;
+      if (idx >= 0 && to >= 0 && to < urls.length) {
+        [urls[idx], urls[to]] = [urls[to], urls[idx]];
+        lists = await api('/api/lists/order', { urls });
+      }
     } else if (what === 'remove') {
       await api('/api/lists/remove', { url });
     }
@@ -428,6 +460,7 @@ function renderDvrSettings() {
   if ($('#dvrRetryMax')) $('#dvrRetryMax').value = dvrSettings.retry_max ?? 3;
   $('#dvrDetectAds').checked = dvrSettings.detect_ads !== false;
   if ($('#dvrDetectMarkers')) $('#dvrDetectMarkers').checked = dvrSettings.detect_markers !== false;
+  if ($('#dvrCompressHevc')) $('#dvrCompressHevc').checked = !!dvrSettings.compress_hevc;
   if ($('#dvrAutoSkipAds')) $('#dvrAutoSkipAds').checked = !!dvrSettings.auto_skip_ads;
   if ($('#dvrAutoSkipPreroll')) $('#dvrAutoSkipPreroll').checked = !!dvrSettings.auto_skip_preroll;
   if ($('#dvrAutoSkipIntro')) $('#dvrAutoSkipIntro').checked = !!dvrSettings.auto_skip_intro;
@@ -437,4 +470,45 @@ function renderDvrSettings() {
   $('#dvrPadStart').placeholder = String(dvrSettings.pad_start_min);
   $('#dvrPadEnd').placeholder = String(dvrSettings.pad_end_min);
 }
+$('#dvrOrganizeBtn')?.addEventListener('click', async () => {
+  const btn = $('#dvrOrganizeBtn');
+  btn.disabled = true;
+  say(t('dvr.settings.organizing'));
+  try {
+    const r = await api('/api/dvr/organize', {});
+    say(t('dvr.settings.organized', r), r.errors > 0);
+  } catch (err) { say(err.message, true); }
+  btn.disabled = false;
+});
+let compressTimer = 0;
+async function pollCompress() {
+  clearTimeout(compressTimer);
+  const btn = $('#dvrCompressBtn');
+  try {
+    const st = await api('/api/dvr/compress');
+    const savedMb = Math.round((st.saved_bytes || 0) / 1e6);
+    if (st.running) {
+      if (btn) btn.disabled = true;
+      say(t('dvr.settings.compressing', { ...st, saved_mb: savedMb }));
+      compressTimer = setTimeout(pollCompress, 3000);
+    } else {
+      if (btn) btn.disabled = false;
+      say(t('dvr.settings.compressed', { ...st, saved_mb: savedMb }), st.errors > 0);
+    }
+  } catch (err) {
+    if (btn) btn.disabled = false;
+    say(err.message, true);
+  }
+}
+$('#dvrCompressBtn')?.addEventListener('click', async () => {
+  const btn = $('#dvrCompressBtn');
+  btn.disabled = true;
+  try {
+    await api('/api/dvr/compress', {});
+    pollCompress();
+  } catch (err) {
+    btn.disabled = false;
+    say(err.message, true);
+  }
+});
 

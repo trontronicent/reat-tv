@@ -16,7 +16,8 @@ class Store:
         # offline: channels whose last test failed: id -> {"t": unix time, "error": message}
         # plex_nums: fixed channel numbers for Plex (id -> number), never reassigned
         self._d: dict = {"favorites": [], "fav_meta": {}, "names": {}, "settings": {}, "defaults": {},
-                         "overrides": {}, "offline": {}, "plex_nums": {}, "recordings": {}, "series": {}, "show_meta": {}}
+                         "overrides": {}, "offline": {}, "plex_nums": {}, "recordings": {}, "series": {}, "show_meta": {},
+                         "fallbacks": {}}
         if self.path.exists():
             try:
                 loaded = json.loads(self.path.read_text(encoding="utf-8"))
@@ -117,7 +118,7 @@ class Store:
             self._d["fav_meta"].pop(old, None)
             if meta and new in self._d["favorites"]:
                 self._d["fav_meta"][new] = meta
-            for table in ("plex_nums", "names", "overrides"):
+            for table in ("plex_nums", "names", "overrides", "fallbacks"):
                 if old in self._d[table]:
                     self._d[table][new] = self._d[table].pop(old)
             self._d["offline"].pop(old, None)
@@ -328,3 +329,23 @@ class Store:
     def all_show_meta(self) -> dict[str, dict]:
         with self._lock:
             return {k: dict(v) for k, v in self._d.setdefault("show_meta", {}).items()}
+
+    # per-channel fallback preferences: id -> {"order": [url, ...], "blocked": [url, ...]}
+    def fallbacks_for(self, cid: str) -> dict:
+        with self._lock:
+            raw = self._d.setdefault("fallbacks", {}).get(cid)
+            if not isinstance(raw, dict):
+                return {"order": [], "blocked": []}
+            return {"order": list(raw.get("order") or []), "blocked": list(raw.get("blocked") or [])}
+
+    def set_fallbacks(self, cid: str, order: list[str], blocked: list[str]) -> dict:
+        clean_order = list(dict.fromkeys(u.strip() for u in order if isinstance(u, str) and u.strip()))
+        clean_blocked = list(dict.fromkeys(u.strip() for u in blocked if isinstance(u, str) and u.strip()))
+        with self._lock:
+            table = self._d.setdefault("fallbacks", {})
+            if not clean_order and not clean_blocked:
+                table.pop(cid, None)
+            else:
+                table[cid] = {"order": clean_order, "blocked": clean_blocked}
+            self._save()
+        return {"order": clean_order, "blocked": clean_blocked}

@@ -212,14 +212,17 @@ class Relay:
 class HttpSource:
     """An HLS source on the network. A master playlist is resolved to the best variant once."""
 
-    def __init__(self, client, url: str, headers: dict, pick_variant):
+    def __init__(self, client, url: str, headers: dict, pick_variant, on_404=None):
         self.client, self.url, self.headers, self.pick = client, url, headers, pick_variant
+        self.on_404 = on_404
         self.media_url: str | None = None
 
     async def _get(self, url: str):
         if not url.lower().startswith(("http://", "https://")):
             return None     # empty/broken source address (e.g. a link plugin that delivered nothing)
         r = await self.client.get(url, headers=self.headers, timeout=15)
+        if r.status_code == 404 and self.on_404 is not None:
+            self.on_404()
         return r if r.status_code == 200 else None
 
     async def segments(self) -> list[Seg] | None:

@@ -268,10 +268,43 @@ const ICON_CAST = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="
   '<path d="M3 7V5.5A1.5 1.5 0 0 1 4.5 4h15A1.5 1.5 0 0 1 21 5.5v13a1.5 1.5 0 0 1-1.5 1.5H14"/>' +
   '<path d="M3 11a9 9 0 0 1 9 9M3 15.5A4.5 4.5 0 0 1 7.5 20"/><circle cx="3.6" cy="19.6" r=".9" fill="currentColor"/></svg>';
 
-const ICON_OFF = '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/></svg>';
-// kleines Offline-Symbol: der letzte Stream-Test schlug fehl; verschwindet, sobald der Sender spielt oder ein Test gelingt
-const offBadge = (c) => (c.offline
-  ? `<span class="offl" title="${esc(t('offline'))}${c.offline_msg ? ': ' + esc(serverMsg(c.offline_msg)) : ''}" aria-label="${esc(t('offline'))}">${ICON_OFF}</span>` : '');
+const OFF_ATTR = 'viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"';
+const ICON_OFF = `<svg ${OFF_ATTR}><circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/></svg>`;
+const ICON_OFF_LOCK = `<svg ${OFF_ATTR}><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
+const ICON_OFF_BAN = `<svg ${OFF_ATTR}><path d="M12 3l8 3.5v5.5c0 4.5-3.4 7.8-8 9-4.6-1.2-8-4.5-8-9V6.5z"/><path d="M9.5 9.5l5 5m0-5l-5 5"/></svg>`;
+const ICON_OFF_404 = `<svg ${OFF_ATTR}><path d="M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1.5 1.5"/><path d="M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1.5-1.5"/><path d="M4 4l16 16"/></svg>`;
+const ICON_OFF_PARK = `<svg ${OFF_ATTR}><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9.5 16V8h4a2.5 2.5 0 0 1 0 5h-4"/></svg>`;
+const ICON_OFF_TIME = `<svg ${OFF_ATTR}><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>`;
+const ICON_OFF_WARN = `<svg ${OFF_ATTR}><path d="M12 3.5L2.5 19.5h19z"/><path d="M12 9.5v4.5"/><circle cx="12" cy="16.8" r=".7" fill="currentColor"/></svg>`;
+const ICON_OFF_MEDIA = `<svg ${OFF_ATTR}><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9.5 9.5l5 5m0-5l-5 5"/></svg>`;
+
+function offMeta(msg) {
+  const s = String(msg || '');
+  if (/DRM|verschlüsselt/i.test(s)) return { icon: ICON_OFF_LOCK, cls: 'offl-warn' };
+  if (/Parking|Status 441\b/i.test(s)) return { icon: ICON_OFF_PARK, cls: 'offl-dead' };
+  if (/Status (401|403)\b/i.test(s)) return { icon: ICON_OFF_BAN, cls: 'offl-dead' };
+  if (/Status (404|410)\b/i.test(s)) return { icon: ICON_OFF_404, cls: 'offl-dead' };
+  if (/Status (429|5\d\d)\b/i.test(s)) return { icon: ICON_OFF_WARN, cls: 'offl-warn' };
+  if (/Keine Antwort|antwortet nicht/i.test(s)) return { icon: ICON_OFF_TIME, cls: 'offl-warn' };
+  if (/leere Antwort|keine Videodaten|Manifest|ohne Inhalt|ohne Videostufe|ohne Stufen|keine Abschnitte/i.test(s)) {
+    return { icon: ICON_OFF_MEDIA, cls: 'offl-dead' };
+  }
+  return { icon: ICON_OFF, cls: 'offl-dead' };
+}
+
+// kleines Offline-Symbol je nach Fehlerursache; verschwindet, sobald der Sender spielt oder ein Test gelingt
+const offBadge = (c) => {
+  if (!c.offline) return '';
+  const { icon, cls } = offMeta(c.offline_msg);
+  const tip = `${t('offline')}${c.offline_msg ? ': ' + serverMsg(c.offline_msg) : ''}`;
+  return `<span class="offl ${cls}" title="${esc(tip)}" aria-label="${esc(tip)}">${icon}</span>`;
+};
+const fbBadge = (c) => {
+  if (!c.fallback_active) return '';
+  const info = c.fallback_active;
+  const tip = t('fb.activeTip', { host: info.host || info.url, list: info.list || '' });
+  return `<span class="fbbadge" title="${esc(tip)}" aria-label="${esc(tip)}">FB</span>`;
+};
 
 /* Stream-Eigenschaften aus dem Test: Auflösung, Bitrate, Codecs als kleine Chips hinter dem Namen */
 const SVG_ATTR = 'viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"';
@@ -328,12 +361,13 @@ function rowHtml(c, i) {
     `${playingClasses(c.id)}${c.offline ? ' off' : ''}" ` +
     `style="top:${i * ROW}px" data-id="${c.id}" tabindex="0"${rd ? ' draggable="true"' : ''}>` +
     `<div class="lead">${grip}<span class="num">${String(i + 1).padStart(3, '0')}</span></div>${logo}` +
-    `<div class="nmrow"><span class="nm">${esc(c.name)}${c.renamed ? ' ✎' : ''}</span>${offBadge(c)}${infoBadges(c)}${badgesFor(c.id)}</div>` +
+    `<div class="nmrow"><span class="nm">${esc(c.name)}${c.renamed ? ' ✎' : ''}</span>${offBadge(c)}${fbBadge(c)}${infoBadges(c)}${badgesFor(c.id)}</div>` +
     `<div class="sub">${esc(sub)}</div>` +
     `<div class="acts">${arrows}<button class="ic play" data-act="watch" title="${esc(t('row.watch'))}" aria-label="${esc(t('row.watch'))}">${ICON_PLAY}</button>` +
     `<button class="ic cast" data-act="cast" title="${esc(!boxConfigured ? t('row.boxSetup') : boxOnline ? t('row.cast') : t('row.boxOff'))}" aria-label="${esc(t('row.cast'))}" ${castUsable() ? '' : 'disabled'}>${ICON_CAST}</button>` +
     `<button class="ic star${c.favorite ? ' on' : ''}" data-act="star" title="${esc(t('row.fav'))}" aria-label="${esc(t('row.fav'))}" aria-pressed="${!!c.favorite}">${c.favorite ? '★' : '☆'}</button>` +
     `<button class="ic" data-act="edit" title="${esc(t('row.rename'))}" aria-label="${esc(t('row.rename'))}">✎</button>` +
+    (c.favorite ? `<button class="ic" data-act="fallbacks" title="${esc(t('row.fallbacks'))}" aria-label="${esc(t('row.fallbacks'))}">⤵</button>` : '') +
     (c.kept && c.favorite ? `<button class="ic" data-act="replace" title="${esc(t('row.replace'))}" aria-label="${esc(t('row.replace'))}">⇄</button>` : '') +
     `</div>${epg}</div>`;
 }
@@ -382,6 +416,8 @@ $('#list').addEventListener('click', async (e) => {
       await moveNextTo(c.id, view[i + 1].id, true);
     } else if (act === 'edit') {
       await renameChannel(c);
+    } else if (act === 'fallbacks') {
+      await openFallbacks(c);
     } else if (act === 'replace') {
       await replaceChannel(c);
     } else if (!act) {
@@ -402,6 +438,77 @@ async function replaceChannel(c) {
   say(t('replace.done', { rules: r.rules, recs: r.recordings }));
   await loadAll();
 }
+
+/* Fallback-Quellen pro Favorit: Reihenfolge und gesperrte Alternativen verwalten */
+let fbState = null;
+function renderFallbackDialog() {
+  if (!fbState) return;
+  const dlg = $('#fbDlg');
+  $('#fbDlgTitle').textContent = t('fb.title', { name: fbState.name });
+  $('#fbPrimary').textContent = t('fb.primary', { host: fbState.primary.host || fbState.primary.url });
+  const activeRow = $('#fbActiveRow');
+  if (fbState.active) {
+    $('#fbActiveText').textContent = t('fb.activeTip', { host: fbState.active.host || fbState.active.url, list: fbState.active.list || '' });
+    activeRow.hidden = false;
+  } else {
+    activeRow.hidden = true;
+  }
+  const box = $('#fbList');
+  if (!fbState.candidates.length) {
+    box.innerHTML = `<p class="hnote">${esc(t('fb.none'))}</p>`;
+    return;
+  }
+  box.innerHTML = fbState.candidates.map((x, idx) => {
+    const tags = [x.host, x.list, x.active ? t('fb.activeTag') : '', x.offline ? t('offline') : ''].filter(Boolean).join(' · ');
+    return `<div class="fbrow${x.blocked ? ' blocked' : ''}" data-idx="${idx}">` +
+      `<div class="fbinfo"><b>${esc(x.name)}</b><small>${esc(tags)}</small></div>` +
+      `<div class="lbtns">` +
+      `<button class="ghost small" data-fb="up" type="button"${idx === 0 ? ' disabled' : ''}>▲</button>` +
+      `<button class="ghost small" data-fb="down" type="button"${idx === fbState.candidates.length - 1 ? ' disabled' : ''}>▼</button>` +
+      `<button class="ghost small" data-fb="block" type="button" title="${esc(t(x.blocked ? 'fb.unblock' : 'fb.block'))}">${x.blocked ? '✓' : '✕'}</button>` +
+      `</div></div>`;
+  }).join('');
+  if (!dlg.open) dlg.showModal();
+}
+
+async function openFallbacks(c) {
+  fbState = await api(`/api/channels/${encodeURIComponent(c.id)}/fallbacks`);
+  renderFallbackDialog();
+}
+
+$('#fbList')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-fb]');
+  if (!btn || !fbState) return;
+  const idx = Number(btn.closest('.fbrow').dataset.idx);
+  const what = btn.dataset.fb;
+  const arr = fbState.candidates;
+  if (what === 'up' && idx > 0) [arr[idx - 1], arr[idx]] = [arr[idx], arr[idx - 1]];
+  else if (what === 'down' && idx < arr.length - 1) [arr[idx], arr[idx + 1]] = [arr[idx + 1], arr[idx]];
+  else if (what === 'block') arr[idx].blocked = !arr[idx].blocked;
+  renderFallbackDialog();
+});
+$('#fbReset')?.addEventListener('click', async () => {
+  if (!fbState) return;
+  try {
+    fbState = await api(`/api/channels/${encodeURIComponent(fbState.channel_id)}/fallbacks/reset`, {});
+    renderFallbackDialog();
+    await loadAll();
+    say(t('fb.resetDone'));
+  } catch (err) { say(err.message, true); }
+});
+$('#fbSave')?.addEventListener('click', async () => {
+  if (!fbState) return;
+  const order = fbState.candidates.filter((x) => !x.blocked).map((x) => x.url);
+  const blocked = fbState.candidates.filter((x) => x.blocked).map((x) => x.url);
+  try {
+    fbState = await api(`/api/channels/${encodeURIComponent(fbState.channel_id)}/fallbacks`, { order, blocked });
+    $('#fbDlg').close();
+    await loadAll();
+    say(t('fb.saved'));
+  } catch (err) { say(err.message, true); }
+});
+$('#fbCancel')?.addEventListener('click', () => $('#fbDlg').close());
+$('#fbDlgClose')?.addEventListener('click', () => $('#fbDlg').close());
 
 async function renameChannel(c) {
   const n = await askText({ title: t('dlg.rename'), message: t('row.renamePrompt', { orig: c.original }), value: c.name, ok: t('dlg.save') });
@@ -883,8 +990,15 @@ function setInfo(id, info) {
   c.info = next;
   return true;
 }
-function applyResult(id, r) { // r: { ok, error, info }
-  return setOffline(id, !r.ok, r.error) | setInfo(id, r.ok ? r.info : null);
+function setFallbackActive(id, fb) {
+  const c = byId.get(id);
+  const next = fb || undefined;
+  if (!c || JSON.stringify(c.fallback_active) === JSON.stringify(next)) return false;
+  c.fallback_active = next;
+  return true;
+}
+function applyResult(id, r) { // r: { ok, error, info, fallback_active? }
+  return setOffline(id, !r.ok, r.error) | setInfo(id, r.ok ? r.info : null) | setFallbackActive(id, r.fallback_active);
 }
 function redrawMarks() { renderList(); if (tab === 'guide') renderGuide(); }
 
@@ -1105,6 +1219,48 @@ function showPlaylistInfo() {
     (state.playlist.error ? t('pl.error', { err: serverMsg(state.playlist.error) }) : '');
 }
 
+let diskDismissedKey = '';
+let lastDiskStorage = null;
+
+function renderDiskBanner(storage) {
+  if (storage !== undefined) lastDiskStorage = storage;
+  const el = $('#diskBanner');
+  if (!el) return;
+  const warns = (lastDiskStorage && Array.isArray(lastDiskStorage.warnings)) ? lastDiskStorage.warnings : [];
+  if (!warns.length) {
+    diskDismissedKey = '';
+    el.innerHTML = '';
+    el.hidden = true;
+    el.classList.remove('crit');
+    return;
+  }
+  const key = warns.map((w) => `${w.drive}:${w.level}`).join('|');
+  if (diskDismissedKey === key) {
+    el.hidden = true;
+    return;
+  }
+  const crit = lastDiskStorage.level === 'critical';
+  const multi = warns.length > 1;
+  const titleKey = crit ? (multi ? 'dvr.disk.critTitleMulti' : 'dvr.disk.critTitle')
+                        : (multi ? 'dvr.disk.lowTitleMulti' : 'dvr.disk.lowTitle');
+  const fmt = (n) => Number(n).toLocaleString(LANG, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  const items = warns.map((w) => `<code>${esc(t('dvr.disk.item', { drive: w.drive, free: fmt(w.free_gb), total: fmt(w.total_gb) }))}</code>`).join(' ');
+  el.classList.toggle('crit', crit);
+  el.innerHTML = `<div class="disk-banner-body"><strong>${esc(t(titleKey))}</strong> ${items}</div>` +
+    `<button type="button" class="ghost small disk-banner-close" aria-label="${esc(t('dvr.disk.dismiss'))}" title="${esc(t('dvr.disk.dismiss'))}">×</button>`;
+  el.hidden = false;
+  el.querySelector('.disk-banner-close').onclick = () => {
+    diskDismissedKey = key;
+    el.hidden = true;
+  };
+}
+
+async function refreshDvrStorage() {
+  try {
+    renderDiskBanner(await api('/api/dvr/storage'));
+  } catch (_) { /* bei vorübergehenden Fehlern ignorieren */ }
+}
+
 // Hinweis über der Senderliste: was fehlt, damit überhaupt etwas läuft (ffmpeg, Senderliste)
 function renderNotice() {
   const msgs = [];
@@ -1137,6 +1293,7 @@ async function loadAll() {
   if (!selected) { $('#mode').value = state.defaults.mode; $('#encoder').value = state.defaults.encoder || ''; }
   showPlaylistInfo();
   renderNotice();
+  renderDiskBanner(state.dvr_storage);
   $('#sort').value = sortMode;
   setTab(tab);
   if (!restored) { restored = true; await restoreSession(); }
@@ -1175,6 +1332,7 @@ function setLang(lang, save) {
   $('#lang').value = LANG;
   applyStatic();
   renderNotice();
+  renderDiskBanner();
   renderBoxCard();
   initRegionNames();
   if (!selected) {
@@ -1585,7 +1743,10 @@ async function handleRecAction(doAct, recId) {
     say(t('dvr.retry.kept'));
   } else if (doAct === 'retryon') {
     await api(`/api/dvr/recordings/${recId}/retry`, {});
-  } else if (doAct === 'del') await api(`/api/dvr/recordings/${recId}`, undefined, 'DELETE');
+  } else if (doAct === 'del') {
+    await api(`/api/dvr/recordings/${recId}`, undefined, 'DELETE');
+    refreshDvrStorage();
+  }
   await loadRecordings();
 }
 
@@ -2207,6 +2368,7 @@ $('#dvrSettingsSave').onclick = async () => {
       retry_max: !$('#dvrRetryMax') || $('#dvrRetryMax').value === '' ? null : Number($('#dvrRetryMax').value),
       detect_ads: $('#dvrDetectAds').checked,
       detect_markers: $('#dvrDetectMarkers')?.checked ?? true,
+      compress_hevc: $('#dvrCompressHevc')?.checked ?? false,
       auto_skip_ads: $('#dvrAutoSkipAds')?.checked ?? false,
       auto_skip_preroll: $('#dvrAutoSkipPreroll')?.checked ?? false,
       auto_skip_intro: $('#dvrAutoSkipIntro')?.checked ?? false,
@@ -2215,6 +2377,7 @@ $('#dvrSettingsSave').onclick = async () => {
       thetvdb_api_key: $('#dvrThetvdbKey')?.value ?? '',
     });
     renderDvrSettings();
+    refreshDvrStorage();
     say(t('dvr.settings.saved'));
   } catch (e) { say(e.message, true); }
 };

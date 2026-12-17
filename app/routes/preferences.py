@@ -6,7 +6,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from app import access, logos, logsetup, stopapp, upscale
+from app import access, epgplugins, logos, logsetup, stopapp, upscale
 from app import autostart as autostart_mod
 from app.core import Core
 from app.planning import SLATE_MODES
@@ -26,8 +26,9 @@ def build(c: Core) -> APIRouter:
     @router.get("/api/logging")
     def get_logging(request: Request):
         files = sorted(({"name": p.name, "size": p.stat().st_size} for p in logs.glob("*.log*")), key=lambda f: f["name"]) if logs.exists() else []
+        plugins = [{"id": p.path.stem, "name": p.name, "kind": p.kind} for p in epgplugins.discover(c.epg.plugin_dir)]
         return {**c.log_config(), "this_pc": c.is_this_pc(request), "folder": str(logs.resolve()), "stored": files,
-                "limits": logsetup.LIMITS, "levels": list(logsetup.LEVELS)}
+                "plugins": plugins, "limits": logsetup.LIMITS, "levels": list(logsetup.LEVELS)}
 
     @router.post("/api/logging", dependencies=[this_pc])
     def set_logging(body: LoggingBody, request: Request):
@@ -40,10 +41,15 @@ def build(c: Core) -> APIRouter:
         return get_logging(request)
 
     @router.get("/api/logging/tail", dependencies=[this_pc])            # logs name channels and addresses
-    def logging_tail(file: str = "errors", lines: int = 200):
+    def logging_tail(file: str = "errors", lines: int = 200, plugin: str = ""):
         if file not in logsetup.FILES:
             raise HTTPException(404, "Datei nicht gefunden")
-        return {"text": logsetup.tail(logs / logsetup.FILES[file], max(1, min(2000, lines)))}
+        n = max(1, min(2000, lines))
+        target = logs / logsetup.FILES[file]
+        if plugin:
+            tokens = (f"[{plugin}]", f"plugin:{plugin}", f"Link plugin {plugin} ")
+            return {"text": logsetup.tail_filtered(target, tokens, n)}
+        return {"text": logsetup.tail(target, n)}
 
     # ---- slate
     @router.get("/api/slate")

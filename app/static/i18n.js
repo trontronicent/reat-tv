@@ -48,6 +48,7 @@ const SERVER_MSG = [
   [/^Unbekannter Ländercode$/, 'srv.badCountry'],
   [/^Quelle antwortet nicht \((.*)\)$/, 'srv.srcDown'],
   [/^Quelle antwortet mit Status (\d+)$/, 'srv.srcStatus'],
+  [/^Quelle antwortet mit Status (\d+) \[(.*)\]$/, 'srv.srcStatusInfo'],
   [/^Keine Antwort innerhalb von (\d+) s$/, 'srv.noReply'],
   [/^Test fehlgeschlagen \((.*)\)$/, 'srv.testErr'],
   [/^Master-Playlist ohne Stufen$/, 'srv.noVariants'],

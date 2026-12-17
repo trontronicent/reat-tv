@@ -57,7 +57,10 @@ def test_dvr_settings_get_default_and_post_updates(env):
                          "auto_skip_ads": False, "auto_skip_preroll": False,
                          "auto_skip_intro": False, "auto_skip_credits": False,
                          "tmdb_api_key": "", "thetvdb_api_key": "",
-                         "retry_threshold": 2, "retry_max": 4}
+                         "retry_threshold": 2, "retry_max": 4, "compress_hevc": False}
+    assert env.client.post("/api/dvr/settings", json={"compress_hevc": True}).json()["compress_hevc"] is True
+    assert env.client.post("/api/dvr/compress").status_code == 202
+    assert env.client.get("/api/dvr/compress").status_code == 200
     assert env.client.get("/api/dvr/settings").json()["pad_start_min"] == 7
 
     r3 = env.client.post("/api/dvr/settings", json={
@@ -168,3 +171,61 @@ def test_keep_stops_automatic_retries_and_cancels_the_planned_one(env):
     assert env.client.post(f"/api/dvr/recordings/{old['id']}/retry").status_code == 200
     assert env.client.get("/api/dvr/recordings").json()[0]["retry"]["state"] == "searching"
     assert env.client.post("/api/dvr/recordings/nope/keep").status_code == 404
+
+
+def test_dvr_storage_endpoint_and_state(env):
+    r = env.client.get("/api/dvr/storage")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["level"] in ("ok", "low", "critical")
+    assert len(data["drives"]) >= 1
+    assert data["drives"][0]["active"] is True
+
+    state = env.client.get("/api/state")
+    assert state.status_code == 200
+    assert "dvr_storage" in state.json()
+
+
+def test_dvr_storage_levels_and_multi_drive(env, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from app import dvr as dvr_mod
+
+    rec_dir = tmp_path / "active_dvr"
+    other_dir = tmp_path / "other_dvr"
+    rec_dir.mkdir()
+    other_dir.mkdir()
+    other_file = other_dir / "movie.mp4"
+    other_file.write_bytes(b"x")
+
+    env.store.set_setting("dvr_dir", str(rec_dir))
+    rec = dvr_mod.new_recording("c1", "Old Movie", 1000, 2000)
+    rec["status"] = "completed"
+    rec["file_path"] = str(other_file)
+    env.store.add_recording(rec)
+
+    gib = 1024**3
+    usage_by_path = {
+        str(rec_dir): SimpleNamespace(total=100 * gib, used=88 * gib, free=12 * gib),
+        str(other_file): SimpleNamespace(total=200 * gib, used=197 * gib, free=3 * gib),
+        str(other_dir): SimpleNamespace(total=200 * gib, used=197 * gib, free=3 * gib),
+    }
+    dev_by_path = {
+        str(rec_dir): 101,
+        str(other_file): 202,
+        str(other_dir): 202,
+    }
+    import stat as stat_mod
+    real_stat = dvr_mod.os.stat
+    monkeypatch.setattr(dvr_mod.shutil, "disk_usage", lambda p: usage_by_path[str(p)])
+    monkeypatch.setattr(
+        dvr_mod.os,
+        "stat",
+        lambda p, *a, **kw: SimpleNamespace(st_dev=dev_by_path[str(p)], st_mode=stat_mod.S_IFDIR) if str(p) in dev_by_path else real_stat(p, *a, **kw),
+    )
+
+    st = env.client.get("/api/dvr/storage").json()
+    assert st["level"] == "critical"
+    assert len(st["drives"]) == 2
+    assert len(st["warnings"]) == 2
+    assert st["drives"][0]["level"] == "low"
+    assert st["drives"][1]["level"] == "critical"

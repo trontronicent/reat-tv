@@ -14,5 +14,6 @@ loadAll().then(pollTest).catch((e) => say(t('say.loadFail', { err: e.message }),
 pollBox();
 tickEpg();
 setInterval(tickEpg, 60000);
+setInterval(refreshDvrStorage, 60000);
 refreshEpgStatus();
 

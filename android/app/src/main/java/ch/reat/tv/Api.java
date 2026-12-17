@@ -27,6 +27,30 @@ public final class Api {
     private Api() {}
 
     public static String get(String url, int connectMs, int readMs) throws IOException {
+        // Fast discovery probes (connectMs <= 1500) must fail quickly without retries.
+        int maxAttempts = connectMs <= 1500 ? 1 : 3;
+        IOException lastErr = null;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            try {
+                return getOnce(url, connectMs, readMs);
+            } catch (IOException e) {
+                lastErr = e;
+                String msg = e.getMessage();
+                boolean retryableHttp = msg == null || !msg.startsWith("HTTP ")
+                        || msg.startsWith("HTTP 502") || msg.startsWith("HTTP 503") || msg.startsWith("HTTP 504");
+                if (attempt >= maxAttempts || !retryableHttp) throw e;
+                try {
+                    Thread.sleep(attempt == 1 ? 400L : 1000L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
+        }
+        throw lastErr;
+    }
+
+    private static String getOnce(String url, int connectMs, int readMs) throws IOException {
         HttpURLConnection con = (HttpURLConnection) new URL(url).openConnection();
         con.setConnectTimeout(connectMs);
         con.setReadTimeout(readMs);

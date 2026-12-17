@@ -70,6 +70,8 @@
         android:layout_height="wrap_content"
         android:layout_gravity="center"
         android:background="@color/scrim"
+        android:gravity="center"
+        android:maxWidth="720dp"
         android:padding="16dp"
         android:textColor="@color/text"
         android:textSize="18sp"

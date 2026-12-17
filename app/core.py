@@ -5,6 +5,7 @@ import asyncio
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import httpx
@@ -19,6 +20,7 @@ from app.dvr import DvrScheduler
 from app.epg import COUNTRIES, DEFAULT_COUNTRIES, EpgService
 from app.epgdb import EpgDb
 from app.episodelookup import EpisodeLookup
+from app.fallbacks import FallbackPool
 from app.metadata import MetadataService
 from app.planning import Planner
 from app.playlist import Channel, Playlist
@@ -59,8 +61,14 @@ class Core:
     dvr: DvrScheduler
     series: object = None                                            # app.series.SeriesPlanner
     metadata: MetadataService | None = None
+    fallbacks: FallbackPool | None = None
+    on_stream_404: Callable[[str], None] | None = None
     list_test_url: str | None = None                                  # which saved list is currently being tested
     test_lock: asyncio.Lock = field(default_factory=asyncio.Lock)     # individual tests run strictly one after another
+
+    def report_stream_404(self, cid: str) -> None:
+        if self.on_stream_404 is not None:
+            self.on_stream_404(cid)
 
     @staticmethod
     def is_this_pc(request: Request) -> bool:
@@ -118,7 +126,8 @@ def build_core(settings: Settings, *, client=None, playlist=None, store=None, tr
                             settings.data_dir / "playlist.m3u", settings.refresh_hours * 3600)
         playlist.load()
     client = client or httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(20, read=60))
-    book = ChannelBook(store, playlist)
+    fallbacks = FallbackPool(store, playlist, settings.data_dir / "lists")
+    book = ChannelBook(store, playlist, fallbacks=fallbacks)
     moved = book.sync_favorites()      # a favorite whose address changed hands over to the new id
     planner = Planner(settings, store, book, client, encoders, source_probe, sr_ready, slate_bytes)
     sr_cfg = planner.sr_cfg
@@ -163,10 +172,11 @@ def build_core(settings: Settings, *, client=None, playlist=None, store=None, tr
     core = Core(settings=settings, store=store, playlist=playlist, client=client, book=book, planner=planner, transcoder=transcoder, relays=relays,
                 activity=Activity(release),
                 caster=caster or CastController(saved_box.get("host", settings.cast_host), saved_box.get("name", settings.cast_name)),
-                epg=epg, series=series, metadata=metadata,
+                epg=epg, series=series, metadata=metadata, fallbacks=fallbacks,
                 ts_stream=ts_stream, autostart=autostart or autostart_mod, net_provider=net_provider or access.networks, probe=probe,
                 batch=BatchTest(client, store.set_checks, probe=probe), meter=meter, numbers=stats.Stats(meter), background=background,
                 dev_id=plex.device_id(str(settings.data_dir.resolve())), dvr=dvr)
     if moved:
         core.start_epg_refresh()            # the guide is keyed to the channel id
+    relays.on_404 = core.report_stream_404
     return core

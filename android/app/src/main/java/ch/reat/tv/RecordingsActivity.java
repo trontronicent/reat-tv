@@ -42,6 +42,10 @@ public class RecordingsActivity extends Activity {
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final Reconnect reconnect = new Reconnect();
+    private final Runnable retryLoad = this::load;
+    private NetGuard netGuard;
+    private boolean loadFailed;
     private RecyclerView list;
     private TextView message;
     private LinearLayout seasonTabs;
@@ -100,16 +104,37 @@ public class RecordingsActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (netGuard == null) {
+            netGuard = new NetGuard(this, false, () -> {
+                if (loadFailed) {
+                    Log.i(TAG, "Recordings network recovered, retrying immediately");
+                    reconnect.reset();
+                    main.removeCallbacks(retryLoad);
+                    load();
+                }
+            });
+        }
+        netGuard.start();
         load();                                   // states change (scheduled -> recording -> ready)
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (netGuard != null) netGuard.stop();
+        main.removeCallbacks(retryLoad);
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        if (netGuard != null) netGuard.stop();
+        main.removeCallbacks(retryLoad);
         io.shutdownNow();
     }
 
     private void load() {
+        main.removeCallbacks(retryLoad);
         if (adapter.items.isEmpty()) show(getString(R.string.rec_loading));
         String base = Repo.base;
         io.execute(() -> {
@@ -123,13 +148,27 @@ public class RecordingsActivity extends Activity {
                 }
                 List<Api.Show> finalShows = shows;
                 main.post(() -> {
+                    loadFailed = false;
+                    reconnect.reset();
                     allRecs = recs;
                     allShows = finalShows;
                     fill(recs);
                 });
             } catch (Exception e) {
                 Log.w(TAG, "recordings failed: " + e);
-                main.post(() -> show(getString(R.string.rec_load_failed, String.valueOf(e.getMessage()))));
+                main.post(() -> {
+                    loadFailed = true;
+                    long delay = reconnect.next();
+                    if (delay >= 0) {
+                        if (adapter.items.isEmpty()) {
+                            show(getString(R.string.rec_load_failed, String.valueOf(e.getMessage()))
+                                    + " (" + (delay / 1000) + " s)");
+                        }
+                        main.postDelayed(retryLoad, delay);
+                    } else if (adapter.items.isEmpty()) {
+                        show(getString(R.string.rec_load_failed, String.valueOf(e.getMessage())));
+                    }
+                });
             }
         });
     }

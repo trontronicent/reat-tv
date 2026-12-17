@@ -14,8 +14,8 @@ FIELDS = {f.name for f in dataclasses.fields(Channel)}
 
 
 class ChannelBook:
-    def __init__(self, store: Store, playlist: Playlist):
-        self.store, self.playlist = store, playlist
+    def __init__(self, store: Store, playlist: Playlist, fallbacks=None):
+        self.store, self.playlist, self.fallbacks = store, playlist, fallbacks
         self.active: dict[str, tuple[Channel, float]] = {}   # channels with a running stream: id -> (channel, last fetch)
 
     def favorite(self, cid: str) -> Channel | None:
@@ -31,16 +31,23 @@ class ChannelBook:
         for cid in [c for c, (_, t) in self.active.items() if now - t >= ACTIVE_TTL]:
             self.active.pop(cid, None)
 
-    def lookup(self, cid: str | None) -> Channel | None:
-        """Channel for the id: from the current playlist, otherwise from favorites or a running stream.
-        This way favorites and running streams survive a playlist switch."""
+    def primary(self, cid: str | None) -> Channel | None:
+        """Primary channel for the id (without fallback routing): from current playlist, favorites, or active."""
         if not cid:
             return None
         ch = self.playlist.get(cid) or self.favorite(cid)
         if ch is None:
             hit = self.active.get(cid)
             ch = hit[0] if hit and time.monotonic() - hit[1] < ACTIVE_TTL else None
-        return ch.preferred() if ch else None
+        return ch
+
+    def lookup(self, cid: str | None) -> Channel | None:
+        """Channel for the id: from the current playlist, otherwise from favorites or a running stream.
+        Applies active multi-list fallback if the primary source is currently failing."""
+        ch = self.primary(cid)
+        if ch is None:
+            return None
+        return self.fallbacks.resolve(ch) if self.fallbacks is not None else ch.preferred()
 
     def kept(self) -> list[Channel]:
         """Favorites and running channels missing from the current playlist."""
@@ -143,6 +150,8 @@ class ChannelBook:
             out.update(offline=True, offline_msg=off["error"])
         if info := store.info_for(c.id):  # only for tested channels
             out["info"] = info
+        if self.fallbacks is not None and (fb := self.fallbacks.active_info(c.id)):
+            out["fallback_active"] = fb
         return out
 
 

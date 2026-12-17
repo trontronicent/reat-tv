@@ -43,6 +43,8 @@ public class ScreenActivity extends Activity {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Reconnect reconnect = new Reconnect();
+    private NetGuard netGuard;
+    private boolean reconnecting;
     private ExoPlayer player;
     private PlayerView view;
     private ProgressBar spinner;
@@ -86,6 +88,17 @@ public class ScreenActivity extends Activity {
             finish();
             return;
         }
+        if (netGuard == null) {
+            netGuard = new NetGuard(this, true, () -> {
+                if (player != null && reconnecting) {
+                    Log.i(TAG, "SCREEN network recovered, reconnecting immediately");
+                    reconnect.reset();
+                    main.removeCallbacks(retry);
+                    start();
+                }
+            });
+        }
+        netGuard.start();
         DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
                 .setUserAgent(Api.USER_AGENT)
                 .setConnectTimeoutMs(8_000)
@@ -107,6 +120,7 @@ public class ScreenActivity extends Activity {
             public void onPlaybackStateChanged(int state) {
                 if (state == Player.STATE_READY) {
                     reconnect.reset();
+                    reconnecting = false;
                     spinner.setVisibility(View.GONE);
                     message.setVisibility(View.GONE);
                 } else if (state == Player.STATE_BUFFERING) {
@@ -124,6 +138,8 @@ public class ScreenActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
+        if (netGuard != null) netGuard.stop();
+        reconnecting = false;
         main.removeCallbacksAndMessages(null);
         if (player != null) {
             player.release();       // closes the connection: the PC stops capturing
@@ -144,6 +160,7 @@ public class ScreenActivity extends Activity {
     }
 
     private void failed(PlaybackException error) {
+        reconnecting = true;
         int code = httpStatus(error);
         Log.w(TAG, "SCREEN error http=" + code + " " + (error != null ? error.getErrorCodeName() + " " + error.getMessage() : "ended"));
         main.removeCallbacks(retry);
@@ -162,7 +179,11 @@ public class ScreenActivity extends Activity {
             reconnect.reset();
             delay = 10_000;
         }
-        show(getString(R.string.screen_reconnecting, delay / 1000));
+        String text = getString(R.string.screen_reconnecting, delay / 1000);
+        if (error != null) {
+            text = text + "\n" + PlaybackErrors.describe(this, error);
+        }
+        show(text);
         main.postDelayed(retry, delay);
     }
 
